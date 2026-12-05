@@ -1,0 +1,28 @@
+name: Verify hackathon demo
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      CHROME_BIN: /usr/bin/google-chrome
+      CHROME_PATH: /usr/bin/google-chrome
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check Chrome availability
+        run: '"$CHROME_BIN" --version'
+      - name: Run offline tests
+        run: npm test
+      - name: Exercise dashboard and candidate workflows in Chrome
+        run: npm run test:browser
