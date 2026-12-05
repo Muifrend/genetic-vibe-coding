@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+.gvc/
+node_modules/
+coverage/
+.DS_Store
+*.log
+*.bundle
+*.tar
+*.zip
+*.pem
+*.key

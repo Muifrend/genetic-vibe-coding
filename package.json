@@ -1,0 +1,13 @@
+{
+  "name": "genetic-vibe-coding",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A local workbench for comparing a single coding agent with a branching implementation search.",
+  "type": "module",
+  "engines": { "node": ">=22.0.0" },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test",
+    "test:browser": "node scripts/browser-smoke.mjs"
+  }
+}
