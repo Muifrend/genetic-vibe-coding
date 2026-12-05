@@ -20,6 +20,12 @@ export async function createService({ store = createStore(process.env.GVC_DATA_D
   if (!['127.0.0.1', 'localhost'].includes(expected.hostname) || expected.protocol !== 'http:') throw new Error('Dashboard must use a loopback HTTP origin.')
   previews ||= createPreviewPool({ dashboardOrigin: expected.origin })
   let comparison = createComparison(), current = null, active = null, archivedId = null, backgroundError = null, closed = false
+  let previewQueue = Promise.resolve()
+  const withPreviews = operation => {
+    const next = previewQueue.then(operation)
+    previewQueue = next.catch(() => {})
+    return next
+  }
   const saveSession = () => store.saveSession({ currentId: current?.id || null, comparison, savedAt: now() })
   const persist = run => { store.saveRun(run); saveSession() }
   const session = store.loadSession()
@@ -44,7 +50,7 @@ export async function createService({ store = createStore(process.env.GVC_DATA_D
     }
     saveSession()
   } else {
-    current = newRun({ mode: 'rehearsal', workflow: 'genetic', depth: 0 })
+    current = newRun({ mode: 'rehearsal', workflow: 'genetic', depth: 1, maxCandidates: 6 })
     persist(current)
     await execute(current, { store, previews, changed: persist, controller: new AbortController(), ...testOverrides })
     persist(current)
@@ -68,35 +74,46 @@ export async function createService({ store = createStore(process.env.GVC_DATA_D
     const run = newRun(input)
     if (run.mode === 'live' && !capabilities().live) throw new Error(capabilities().reason || 'Provider credentials are required for a live run.')
     assertTrialAllowed(comparison, run)
-    // Attach only this workflow; it may pause that arm's requirements timer.
+    // Claim the run before yielding so another request cannot pass the guard.
+    const previousComparison = clone(comparison)
     attachTrial(comparison, run, now())
     const oldId = current?.id
-    if (archivedId) { await previews.closeRun?.(archivedId); archivedId = null }
+    const previous = current
     current = run
     const controller = new AbortController()
-    active = { run, controller }
-    persist(run)
-    if (oldId && oldId !== run.id) await previews.closeRun?.(oldId)
-    const job = Promise.resolve().then(() => execute(run, { store, previews, changed: persist, controller, ...testOverrides }))
-    active.job = job.catch(error => { run.status = 'failed'; run.message = error.message; run.finishedAt = new Date(now()).toISOString() }).finally(() => {
+    const task = { run, controller, job: null }
+    active = task
+    try { persist(run) } catch (error) { current = previous; comparison = previousComparison; active = null; throw error }
+    task.job = withPreviews(async () => {
+      if (archivedId) { await previews.closeRun?.(archivedId); archivedId = null }
+      if (oldId && oldId !== run.id) await previews.closeRun?.(oldId)
+    }).then(() => {
+      controller.signal.throwIfAborted()
+      return execute(run, { store, previews, changed: persist, controller, ...testOverrides })
+    }).catch(error => {
+      run.status = controller.signal.aborted ? 'stopped' : 'failed'
+      run.message = error.message; run.finishedAt = new Date(now()).toISOString()
+    }).finally(() => {
       try {
-        // Only update the same still-attached trial; never pause a timer at completion.
         const arm = comparison.arms[run.workflow]
         if (run.mode === 'live' && arm.runId === run.id) arm.cost = clone(run.cost)
         persist(run)
       } catch (error) { backgroundError = error.message }
-      if (active?.run === run) active = null
+      if (active === task) active = null
     })
     return run
   }
   async function getRun(runId) {
     if (!safeId.test(runId)) throw new Error('Invalid run identifier.')
-    if (current?.id === runId) return current
-    const run = store.loadRun(runId)
-    if (!run) return null
-    if (archivedId && archivedId !== run.id) await previews.closeRun?.(archivedId)
-    archivedId = run.id
-    return restore(run)
+    return withPreviews(async () => {
+      if (closed) throw new Error('Server is shutting down.')
+      if (current?.id === runId) return current
+      const run = store.loadRun(runId)
+      if (!run) return null
+      if (archivedId && archivedId !== run.id) await previews.closeRun?.(archivedId)
+      archivedId = run.id
+      return restore(run)
+    })
   }
   async function effort(body) {
     if (body?.action === 'reset' && active?.run.mode === 'live' && active.run.workflow === body.workflow) throw new Error('Stop the active trial before resetting this arm.')
@@ -115,6 +132,10 @@ export async function createService({ store = createStore(process.env.GVC_DATA_D
     const { method = 'GET', url = '/', headers = {}, body } = request
     const host = headers.host
     if (host !== expected.host && !(expected.hostname === '127.0.0.1' && host === `localhost:${expected.port}`)) return { status: 403, body: { error: 'Invalid Host header.' } }
+    if (host !== expected.host) {
+      if (method !== 'GET' || !url.startsWith('/') || url.startsWith('//')) return { status: 403, body: { error: 'Use the canonical loopback origin.' } }
+      return { status: 308, body: '', headers: { Location: expected.origin + url } }
+    }
     if (method === 'POST') {
       if (headers.origin !== `http://${host}`) return { status: 403, body: { error: 'Invalid request origin.' } }
       if (!/^application\/json(?:\s*;|$)/i.test(headers['content-type'] || '')) return { status: 415, body: { error: 'Expected application/json.' } }
@@ -140,7 +161,7 @@ export async function createService({ store = createStore(process.env.GVC_DATA_D
       return { status: 404, body: { error: 'Not found.' } }
     } catch (error) { return { status: 400, body: { error: error.message } } }
   }
-  return { handle, async close() { closed = true; if (timer) clearInterval(timer); active?.controller.abort(new Error('Server shutting down.')); await active?.job; await previews.close(); } }
+  return { handle, async close() { closed = true; if (timer) clearInterval(timer); active?.controller.abort(new Error('Server shutting down.')); await active?.job; await previewQueue; await previews.close(); } }
 }
 
 export async function startApp({ port = Number(process.env.PORT || 4173), ...options } = {}) {

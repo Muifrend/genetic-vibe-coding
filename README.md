@@ -4,15 +4,17 @@ Genetic Vibe Coding turns one behavioral interview into several runnable impleme
 
 The hackathon demo builds a browser-based municipal service desk. Residents submit an issue and track it by reference. Municipal workers review requests and update their status. The demo uses sample data and simulated staff access.
 
+[![Verify the hackathon demo](https://github.com/Muifrend/genetic-vibe-coding/actions/workflows/ci.yml/badge.svg)](https://github.com/Muifrend/genetic-vibe-coding/actions/workflows/ci.yml)
+
 ## Run locally
 
-Use Node.js 22 or later. From this directory, run `npm start` and open [http://127.0.0.1:4173](http://127.0.0.1:4173). The offline rehearsal works without credentials. It serves bundled civic variants and runs local model checks so you can try the dashboard, apps, and downloads without provider calls. Rehearsals do not populate the measured comparison.
+Use Node.js 22 or later. From this directory, run `npm start` and open [http://127.0.0.1:4173](http://127.0.0.1:4173). The offline rehearsal works without credentials. It serves bundled civic variants and runs local data-model checks so you can try the dashboard, apps, and downloads without provider calls. Rehearsals do not populate the measured comparison.
 
 For a provider-backed trial, copy `.env.example` to `.env` and set `OPENAI_API_KEY` (or the `OPEN_AI_API_KEY` alias) for the independent judge. Set `SHISA_API_KEY` to use Shisa for planning and implementation. With an OpenAI key alone, the app uses a separate OpenAI model for those roles. Use `IMPLEMENTER_BASE_URL`, `IMPLEMENTER_MODEL`, and `IMPLEMENTER_API_KEY` for a compatible alternative endpoint. `JUDGE_MODEL` overrides the OpenAI judge model and must differ from the implementation model.
 
 Install Chrome or Chromium for independent browser checks. The app looks in common macOS and Linux locations. Set `CHROME_PATH` to the executable when it is installed elsewhere. Required checks remain unverified if the browser cannot run, and those candidates cannot qualify.
 
-**Search settings** exposes limits on time, candidates, depth, and estimated model spend. A dollar limit of `0` disables the spending cap. For models without built-in rates, set `IMPLEMENTER_INPUT_USD_PER_MILLION` and `IMPLEMENTER_OUTPUT_USD_PER_MILLION`, or their `JUDGE_` equivalents. The optional `CACHED_INPUT` and `CACHE_WRITE` rates use the same naming pattern. Planning calls use implementer rates. Unknown pricing or missing token usage is reported as unknown, and a run with a configured spending cap will decline calls it cannot budget. Displayed costs estimate provider spend from recorded usage and rates.
+**Search settings** expose limits on time, candidates, depth, and estimated model spend. A dollar limit of `0` disables the spending cap. For models without built-in rates, set `IMPLEMENTER_INPUT_USD_PER_MILLION` and `IMPLEMENTER_OUTPUT_USD_PER_MILLION`, or their `JUDGE_` equivalents. The optional `CACHED_INPUT` and `CACHE_WRITE` rates use the same naming pattern. Planning calls use implementer rates. Unknown pricing or missing token usage is reported as unknown, and a run with a configured spending cap will decline calls it cannot budget. Displayed costs estimate provider spend from recorded usage and rates.
 
 ## Two-minute walkthrough
 
@@ -40,6 +42,12 @@ python3 -m http.server 8100 --bind 127.0.0.1
 Open [http://127.0.0.1:8100](http://127.0.0.1:8100). The extracted app runs without the dashboard or API credentials. Preview and exported app data live in browser storage for their respective origins. They do not share resident requests, and restarting the dashboard can assign new preview ports.
 
 The dashboard stores runs, candidate source, and effort records in `.gvc/` by default. `GVC_DATA_DIR` changes the directory. A restart can reopen stored artifacts and previews. Interrupted runs stop at their saved state and require a fresh launch to run again.
+
+## What the hackathon build settles
+
+The original design leaves the final output count open in one section and resolves it later. The default is three distinct qualifying apps, with a separate three-slot live preview. Each candidate has its own immutable source snapshot. A descendant receives the parent source and the judge’s feedback. The first release supports client-side browser apps for the civic brief. Branch merging, general backend projects, and comparative model benchmarking remain future experiments.
+
+The bundled rehearsal has no external model involvement. Measured participant time, verdicts, and provider totals belong to actual trials. The results table in the demo protocol stays pending until a person completes both arms.
 
 ## Code and checks
 
