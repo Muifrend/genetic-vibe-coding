@@ -330,7 +330,7 @@ function runForm(workflow='genetic',preferredMode='rehearsal'){
     });
   };
 }
-$('configure').onclick=()=>runForm();
+$('configure').onclick=()=>runForm('genetic',state.capabilities.live?'live':'rehearsal');
 async function effort(body){
   const result=await api('/api/effort',body);state.comparison=result.comparison;renderComparison();
 }
