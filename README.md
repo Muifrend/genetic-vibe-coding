@@ -1,59 +1,57 @@
 # Genetic Vibe Coding
 
-Genetic Vibe Coding turns one behavioral interview into several runnable implementations of the same brief. After the participant confirms what the app should do, the genetic workflow chooses where to branch, generates and evaluates candidates, and presents the qualifying apps without further design decisions from the participant. The dashboard shows how each app emerged, and each final app can be opened directly or downloaded as source.
-
-The hackathon demo builds a browser-based municipal service desk. Residents submit an issue and track it by reference. Municipal workers review requests and update their status. The demo uses sample data and simulated staff access.
-
 [![Verify the hackathon demo](https://github.com/Muifrend/genetic-vibe-coding/actions/workflows/ci.yml/badge.svg)](https://github.com/Muifrend/genetic-vibe-coding/actions/workflows/ci.yml)
+
+Describe what your software should do in a behavioral interview. Confirm the brief once, then let the factory plan acceptance checks, explore implementation choices, and build in parallel. The dashboard traces each branch from its parent to its evaluation. Open verified browser apps or download complete source projects with their own run instructions.
 
 ## Run locally
 
-Use Node.js 22 or later. From this directory, run `npm start` and open [http://127.0.0.1:4173](http://127.0.0.1:4173). The offline rehearsal works without credentials. It serves bundled civic variants and runs local data-model checks so you can try the dashboard, apps, and downloads without provider calls. Rehearsals do not populate the measured comparison.
+Use Node.js 22 or later. Run `npm start` and open [http://127.0.0.1:4173](http://127.0.0.1:4173). The workspace opens with a civic rehearsal that needs no credentials. Use **Configure run** to try another bundled example or start a provider-backed custom project.
 
-For a provider-backed trial, copy `.env.example` to `.env` and set `OPENAI_API_KEY` (or the `OPEN_AI_API_KEY` alias) for the independent judge. Set `SHISA_API_KEY` to use Shisa for planning and implementation. With an OpenAI key alone, the app uses a separate OpenAI model for those roles. Use `IMPLEMENTER_BASE_URL`, `IMPLEMENTER_MODEL`, and `IMPLEMENTER_API_KEY` for a compatible alternative endpoint. `JUDGE_MODEL` overrides the OpenAI judge model and must differ from the implementation model.
+For live runs, copy `.env.example` to `.env` and set `OPENAI_API_KEY` (the alias `OPEN_AI_API_KEY` also works). Set `SHISA_API_KEY` to use Shisa for planning and implementation. With only the OpenAI key, distinct OpenAI models handle implementation and judging. Set `IMPLEMENTER_BASE_URL`, `IMPLEMENTER_MODEL`, and `IMPLEMENTER_API_KEY` to use another compatible endpoint. `JUDGE_MODEL` overrides the separate OpenAI judge and must differ from the implementation model.
 
-Install Chrome or Chromium for independent browser checks. The app looks in common macOS and Linux locations. Set `CHROME_PATH` to the executable when it is installed elsewhere. Required checks remain unverified if the browser cannot run, and those candidates cannot qualify.
+Install Chrome or Chromium for browser checks. Set `CHROME_PATH` if the executable is outside the common macOS or Linux locations. For Python and Node CLI checks, start Docker and pre-pull the images you need:
 
-**Search settings** expose limits on time, candidates, depth, and estimated model spend. A dollar limit of `0` disables the spending cap. For models without built-in rates, set `IMPLEMENTER_INPUT_USD_PER_MILLION` and `IMPLEMENTER_OUTPUT_USD_PER_MILLION`, or their `JUDGE_` equivalents. The optional `CACHED_INPUT` and `CACHE_WRITE` rates use the same naming pattern. Planning calls use implementer rates. Unknown pricing or missing token usage is reported as unknown, and a run with a configured spending cap will decline calls it cannot budget. Displayed costs estimate provider spend from recorded usage and rates.
+```sh
+docker pull python:3.12-slim
+docker pull node:22-bookworm-slim
+```
+
+The verification runner uses images already present locally, with networking disabled for the checks. `GVC_PYTHON_IMAGE` and `GVC_NODE_IMAGE` can select preloaded alternatives. For another language or a backend test suite, set GVC_SHELL_IMAGE to a trusted local image with sh and its toolchain. Describe the installed tools in GVC_TOOLCHAIN_DESCRIPTION. The factory can compile or test with that image in temporary storage.
 
 ## Two-minute walkthrough
 
-1. Open the workspace and use the seeded rehearsal for an immediate walkthrough. Open a leading implementation, submit a broken streetlight report with a location and category, and copy its reference.
-2. Switch to the worker view, find the request, and mark it **In progress**. Switch back to the resident view, track the same reference, and reload to check that its status persists.
-3. Click a node in **Search lineage** to inspect its direction and criterion evidence. Open **Run evidence** to find the final outputs. Download a candidate’s source tar to show what a participant can take away.
-4. To run the actual comparison, choose **Configure run** and **Provider-backed trial**. Complete the behavioral interview for the first arm. Launch once and follow the candidates in the workspace. The second arm confirms the same frozen brief and criteria. Provider work continues in the background and may take longer than the walkthrough.
+1. Open the seeded **Civic service requests** rehearsal. Submit a broken streetlight report, use the worker view to mark it **In progress**, then track the reference as a resident.
+2. Open a node in **Search lineage** to see its parent, implementation direction, and checks. Open **Run evidence** to see the selected projects and download a source tar. Extract it and follow its included run instructions to run it separately from the factory.
+3. For a different runtime, choose **Data center procurement planner**. Its Python CLI reads a JSON inventory snapshot and returns shortages and latest order dates. Docker-backed checks cover delivery cutoffs, date arithmetic, and sorting. The **Shared expense splitter** and **Text statistics CLI** rehearsals provide another example of each runtime.
+4. To create something new, choose **Custom project** and **Provider-backed trial**. Describe the intended users, inputs and outputs, edge cases, and acceptance criteria. Confirm the brief and launch once. The model calls may take longer than the rehearsal walkthrough.
 
-## Compare participant effort
+Rehearsals use bundled candidate source and example checks without provider calls or recorded participant effort.
 
-The Standard arm follows one implementation path. The Genetic arm plans consequential alternatives, builds branches in parallel, and can continue from parent source and evaluation feedback. Both use the same brief and shared rubric. Genetic reports how many implementations qualified if it produces fewer than requested.
+## What the factory verifies
 
-Use **Effort comparison** to record active time and responses for requirements, implementation, and final review. Pause timing during model work. Include the time spent reviewing every output and choosing among alternatives, then record the participant’s verdict and any unfinished work. The dashboard records trial order and provider spend alongside effort. The second arm benefits from a frozen specification and the participant’s familiarity with the task, so a single pair illustrates the experience and cannot establish a general advantage. See [demo.md](demo.md) for the procedure and results template.
+Before a live run generates any source, an independent verification planner derives checks from the confirmed brief. Candidates share the same check plan. A separate judge reviews the source and observed evidence and explains whether each branch is ready. Missing or failing required evidence keeps a project out of the final results. The dashboard shows the shortfall if fewer branches qualify than requested.
 
-## Preview, export, and persistence
+| Project type | Available evidence and output |
+| --- | --- |
+| Static web | A local browser preview, independent browser interactions when Chromium is available, and a downloadable source tree. |
+| Node.js or Python CLI | Isolated checks of process output against planned fixtures, using the local Docker images. Download the source and run the included command with the relevant runtime. |
+| Other stacks | The factory packages generated source and setup instructions. A configured shell image can run offline builds or tests in its toolchain. Inspect the branch evidence before relying on an export. |
 
-Each candidate gets its own loopback preview server. Generated source runs in a sandboxed browser frame with a local persistence bridge. The browser checks exercise submission, tracking, worker updates, and reload persistence. The separate OpenAI judge reviews the source and criterion evidence and gives a stop or continue reason. A candidate needs passing evidence for all required criteria to appear among the final outputs. Additional criteria may remain unverified when the available checks cannot establish them.
+Run settings bound candidates, branching depth, time, and estimated model spend. A dollar limit of `0` disables that cap. For models without built-in rates, set the relevant `IMPLEMENTER_` or `JUDGE_` `INPUT_USD_PER_MILLION` and `OUTPUT_USD_PER_MILLION` values in `.env`. Unknown pricing or missing usage appears as unknown. A positive cap declines calls whose cost cannot be budgeted.
 
-**Download source** creates a tar archive containing the app and its own local storage adapter. To run it independently, extract it into an empty directory and follow its `README.md`. For example:
+Runs, source artifacts, and effort records are stored in `.gvc/` by default. Set `GVC_DATA_DIR` to choose another directory. A restart restores stored artifacts and can restart previews, but an interrupted search stops at its saved state. Browser storage belongs to the preview or separately served export, so the exported copy starts with its own data.
 
-```sh
-python3 -m http.server 8100 --bind 127.0.0.1
-```
+## Compare human effort
 
-Open [http://127.0.0.1:8100](http://127.0.0.1:8100). The extracted app runs without the dashboard or API credentials. Preview and exported app data live in browser storage for their respective origins. They do not share resident requests, and restarting the dashboard can assign new preview ports.
+The Standard arm advances along one implementation path. The Genetic arm builds branches in parallel and can refine candidates from their parent source. For a paired experiment, the first arm gathers the brief and the second confirms the same frozen specification. Record active requirements, implementation, and review time, including the time needed to try every output and choose among alternatives. Pause timing during model work and record the participant’s verdict and unfinished work.
 
-The dashboard stores runs, candidate source, and effort records in `.gvc/` by default. `GVC_DATA_DIR` changes the directory. A restart can reopen stored artifacts and previews. Interrupted runs stop at their saved state and require a fresh launch to run again.
+The second arm benefits from a finished brief and the participant’s familiarity with the task. A single pair illustrates one experience, with the order recorded, and cannot establish a general effort advantage. See the [demo protocol](demo.md).
 
-## What the hackathon build settles
+## Checks and benchmark
 
-The original design leaves the final output count open in one section and resolves it later. The default is three distinct qualifying apps, with a separate three-slot live preview. Each candidate has its own immutable source snapshot. A descendant receives the parent source and the judge’s feedback. The first release supports client-side browser apps for the civic brief. Branch merging, general backend projects, and comparative model benchmarking remain future experiments.
+- `npm test` runs the automated suite.
+- `npm run test:browser` exercises the dashboard and previews in Chromium. It needs permission to bind local ports.
+- `npm run benchmark` runs the data center procurement benchmark against independent candidates and a deliberately broken control. It requires Docker and the preloaded Python image and makes no provider calls. See the [benchmark results](benchmarks/supply/README.md) for acceptance evidence and its scope.
 
-The bundled rehearsal has no external model involvement. Measured participant time, verdicts, and provider totals belong to actual trials. The results table in the demo protocol stays pending until a person completes both arms.
-
-## Code and checks
-
-- [`server.mjs`](server.mjs) serves the dashboard and API. [`public/`](public/) renders the search lineage, previews, and effort comparison.
-- [`lib/search.mjs`](lib/search.mjs) manages branching, budgets, and selection. [`lib/providers.mjs`](lib/providers.mjs) calls the planning, implementation, and judge models.
-- [`lib/browser-checks.mjs`](lib/browser-checks.mjs) gathers independent browser evidence. [`lib/previews.mjs`](lib/previews.mjs) serves isolated candidates, and [`lib/archive.mjs`](lib/archive.mjs) packages exports.
-- [`GENETIC_VIBE_CODING.md`](GENETIC_VIBE_CODING.md) describes the product and design proposals.
-
-Run `npm test` for the automated suite and `npm run test:browser` for the dashboard smoke test. Browser checks need Chrome or Chromium and permission to bind to loopback ports.
+The [design notes](GENETIC_VIBE_CODING.md) describe the search and the original civic demonstration.

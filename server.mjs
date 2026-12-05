@@ -50,7 +50,7 @@ export async function createService({ store = createStore(process.env.GVC_DATA_D
     }
     saveSession()
   } else {
-    current = newRun({ mode: 'rehearsal', workflow: 'genetic', depth: 1, maxCandidates: 6 })
+    current = newRun({ mode: 'rehearsal', workflow: 'genetic', preset: 'civic', depth: 1, maxCandidates: 6 })
     persist(current)
     await execute(current, { store, previews, changed: persist, controller: new AbortController(), ...testOverrides })
     persist(current)
@@ -61,6 +61,14 @@ export async function createService({ store = createStore(process.env.GVC_DATA_D
       if (!node.sourceUrl) continue
       const artifact = store.loadArtifact(run.id, node.id)
       if (!artifact) { node.reason = 'The stored candidate artifact is unavailable.'; continue }
+      if (artifact.type === 'project') {
+        node.runtime = artifact.runtime
+        node.instructions = artifact.instructions
+        if (artifact.runtime?.kind !== 'web') {
+          node.previewUnavailable = `This ${artifact.runtime.kind} project runs outside a browser. Download its source and follow the included instructions.`
+          continue
+        }
+      }
       try { node.previewUrl = await previews.ensure(run.id, node.id, artifact) }
       catch { node.reason = 'The local preview could not be started.' }
     }
@@ -74,9 +82,17 @@ export async function createService({ store = createStore(process.env.GVC_DATA_D
     const run = newRun(input)
     if (run.mode === 'live' && !capabilities().live) throw new Error(capabilities().reason || 'Provider credentials are required for a live run.')
     assertTrialAllowed(comparison, run)
+    if (run.mode === 'live' && comparison.brief !== null) {
+      const pairedId = comparison.arms.standard.runId || comparison.arms.genetic.runId
+      const paired = pairedId && (current?.id === pairedId ? current : store.loadRun(pairedId))
+      if (pairedId && !paired) throw new Error('The paired trial is missing; preserve the data and repair it before starting another run.')
+      const frozenPreset = comparison.preset ?? paired?.preset ?? 'civic'
+      if (frozenPreset !== run.preset) throw new Error('Both trials must use the same frozen project type.')
+    }
     // Claim the run before yielding so another request cannot pass the guard.
     const previousComparison = clone(comparison)
     attachTrial(comparison, run, now())
+    if (run.mode === 'live') comparison.preset = run.preset
     const oldId = current?.id
     const previous = current
     current = run
@@ -123,7 +139,9 @@ export async function createService({ store = createStore(process.env.GVC_DATA_D
       if (!trial || !['complete', 'failed', 'stopped'].includes(trial.status)) throw new Error('Wait until the attached trial has finished before reviewing it.')
     }
     const next = clone(comparison)
-    applyEffort(next, body, now()); comparison = next; saveSession()
+    applyEffort(next, body, now())
+    if (!next.arms.standard.runId && !next.arms.genetic.runId) next.preset = null
+    comparison = next; saveSession()
     return snapshotComparison(comparison, now())
   }
   const timer = heartbeatMs > 0 ? setInterval(() => { try { if (comparison.active) saveSession() } catch (error) { backgroundError = error.message } }, heartbeatMs) : null
