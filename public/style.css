@@ -187,3 +187,9 @@ details>.form-stack{padding:0 12px 12px}
 .evidence-copy{margin-bottom:10px}
 .observations{white-space:pre-wrap;font:12px/1.6 var(--mono);overflow-wrap:anywhere}
 @media(max-width:520px){.result-row{align-items:flex-start;flex-direction:column}.result-row .text-button{align-self:flex-start}}
+.source-preview{display:flex;align-items:flex-start;justify-content:center;flex-direction:column;gap:9px;min-height:240px;padding:25px;background:#f3f1f8}
+.source-preview>i{font-size:25px;color:var(--purple)}
+.source-preview strong{font-size:19px;letter-spacing:-.035em}
+.source-preview p{color:var(--muted);font-size:13px}
+.source-preview code,.dialog-section code{font:12px var(--mono);background:#e8e4f0;color:#594375;padding:4px 7px;border-radius:4px;overflow-wrap:anywhere}
+.instructions{padding:0 12px 12px}

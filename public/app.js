@@ -11,6 +11,7 @@ const icons = {
   close: '<path d="m6 6 12 12M6 18 18 6"/>',
   stop: '<rect x="5" y="5" width="14" height="14" rx="2"/>',
   reset: '<path d="M3 10a9 9 0 1 1 1 8M3 4v6h6"/>',
+  terminal: '<rect x="2" y="3" width="20" height="18" rx="3"/><path d="m6 8 4 4-4 4m6 0h5"/>',
   monitor: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v.2"/>',
   play: '<path d="m8 4 12 8-12 8z"/>',
@@ -124,6 +125,18 @@ function treeSVG(run) {
   const root='<g class="tree-node" role="button" tabindex="0" data-spec="true" aria-label="Read shared specification"><rect x="'+(rootX-rootW/2)+'" y="'+(rootY-14)+'" width="'+rootW+'" height="28" rx="7" fill="#675078" stroke="#a48ab6"/><text x="'+rootX+'" y="'+(rootY+4)+'" text-anchor="middle" fill="#fff" font-weight="600" font-size="11">Specification</text></g>';
   return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 '+width+' '+height+'" role="group" aria-label="Search lineage from the specification through candidate generations" style="min-width:'+Math.min(width,levels.length>2?820:505)+'px">'+labels+edges+root+shapes+'</svg>';
 }
+function projectLabel(run){
+  const presets=state.defaults.presets||[];
+  return presets.find(p=>p.id===run.preset)?.label || presets.find(p=>!run.preset&&p.brief===run.brief)?.label || 'Custom project';
+}
+function runtimeLabel(node){
+  return ({web:'Web application',node:'Node.js project',python:'Python project',source:'Source project'}[node.runtime?.kind] || (node.previewUrl?'Web application':'Source project'));
+}
+function previewReason(node){
+  if(typeof node.previewUnavailable==='string'&&node.previewUnavailable.trim())return node.previewUnavailable;
+  if(node.runtime?.kind&&node.runtime.kind!=='web')return 'This project has no browser interface.';
+  return 'The local web preview is unavailable.';
+}
 function renderRun() {
   const run=current(); if(!run)return;
   const key=JSON.stringify(run);
@@ -134,42 +147,46 @@ function renderRun() {
     $('runningLegend').hidden=!run.nodes?.some(n=>['building','checking','queued'].includes(n.status));
     $('status').innerHTML=statusChip(run.status);
     const rounds=new Set((run.nodes||[]).map(n=>n.generation)).size;
-    $('briefBody').innerHTML='<h3>Civic service requests</h3><p class="brief-copy">'+esc(run.brief)+'</p><dl class="brief-meta"><div><dt>Candidates</dt><dd>'+(run.nodes||[]).length+'</dd></div><div><dt>Rounds</dt><dd>'+rounds+'</dd></div><div><dt>Outputs</dt><dd>'+(run.outputIds||[]).length+'</dd></div></dl><p class="mode-line">'+(run.criteria||[]).length+' shared acceptance criteria</p>';
+    $('briefBody').innerHTML='<h3>'+esc(projectLabel(run))+'</h3><p class="brief-copy">'+esc(run.brief)+'</p><dl class="brief-meta"><div><dt>Candidates</dt><dd>'+(run.nodes||[]).length+'</dd></div><div><dt>Rounds</dt><dd>'+rounds+'</dd></div><div><dt>Outputs</dt><dd>'+(run.outputIds||[]).length+'</dd></div></dl><p class="mode-line">'+(run.criteria||[]).length+' shared acceptance criteria</p>';
     $('stop').hidden=!!state.archive||run.status!=='running';
   }
   $('archived').hidden=!state.archive;
   if(state.archive)$('archived').innerHTML='<span>Viewing the recorded '+esc(workflowName(run.workflow).toLowerCase())+' run.</span><button class="text-button" data-return>Return to current run '+icon('arrowRight')+'</button>';
-  const preview=(run.previewIds||[]).slice(0,3).map(id=>run.nodes.find(n=>n.id===id)).filter(Boolean);
-  const pkey=JSON.stringify([run.id,preview.map(n=>[n.id,n.label,n.direction,n.score,n.previewUrl]),run.status,run.outputIds,run.mode,run.message]);
+  const byId=new Map(run.nodes.map(n=>[n.id,n]));
+  const leaders=(run.previewIds||[]).map(id=>byId.get(id)).filter(Boolean);
+  const withoutBrowser=(run.outputIds||[]).map(id=>byId.get(id)).filter(n=>n&&!previewURL(n.previewUrl));
+  const preview=[...new Set([...leaders,...withoutBrowser])].slice(0,3);
+  const pkey=JSON.stringify([run.id,preview.map(n=>[n.id,n.label,n.direction,n.score,n.previewUrl,n.previewUnavailable,n.runtime,n.sourceUrl]),run.status,run.outputIds,run.mode,run.message]);
   if(pkey!==renderedPreviews){
     renderedPreviews=pkey;
     const grid=$('previewGrid');
-    $('previewCount').textContent=preview.length+' local preview'+(preview.length===1?'':'s');
+    const webs=preview.filter(n=>previewURL(n.previewUrl)).length;
+    $('previewCount').textContent=webs+' web preview'+(webs===1?'':'s')+' · '+(run.outputIds||[]).length+' selected';
     const desired=preview.map(n=>n.id);
     for(const card of [...grid.children])if(!desired.includes(card.dataset.id))card.remove();
     const cardById=new Map([...grid.children].map(card=>[card.dataset.id,card]));
     for(const [index,n] of preview.entries()){
       let card=cardById.get(n.id);
       const url=previewURL(n.previewUrl);
-      const identity=run.id+'/'+n.id+' '+(url||'');
+      const identity=JSON.stringify([run.id,n.id,url,n.runtime,n.previewUnavailable]);
       if(!card || card.dataset.identity!==identity){
         const newCard=document.createElement('article');newCard.className='preview-card';newCard.dataset.id=n.id;newCard.dataset.identity=identity;
-        newCard.innerHTML='<div class="card-head"></div><div class="preview-frame">'+(url?'<iframe sandbox="allow-scripts allow-forms allow-same-origin" title="'+esc(labelOf(n))+' interactive preview" src="'+esc(url)+'"></iframe>':'<p class="notice">The local preview is unavailable.</p>')+'</div><div class="card-foot"></div>';
+        newCard.innerHTML='<div class="card-head"></div><div class="preview-frame">'+(url?'<iframe sandbox="allow-scripts allow-forms allow-same-origin" title="'+esc(labelOf(n))+' interactive preview" src="'+esc(url)+'"></iframe>':'<div class="source-preview">'+icon('terminal')+'<strong>'+esc(runtimeLabel(n))+'</strong><p>'+esc(previewReason(n))+'</p>'+(n.runtime?.entry?'<code>'+esc(n.runtime.entry)+'</code>':'')+'</div>')+'</div><div class="card-foot"></div>';
         if(card)card.replaceWith(newCard);
         card=newCard;
       }
       card.querySelector('.card-head').innerHTML='<div><span class="origin-tag">'+esc(String(n.id).toUpperCase())+' · '+(run.outputIds?.includes(n.id)?'Final output':'Leading branch')+'</span><h3>'+esc(labelOf(n))+'</h3><span class="card-direction">'+esc(n.direction)+'</span></div><div class="fitness"><strong>'+esc(n.score??'—')+'</strong><span>fitness</span></div>';
-      card.querySelector('.card-foot').innerHTML='<button class="text-button" data-node="'+esc(n.id)+'">'+icon('checklist')+' Evidence</button>'+(url?'<a href="'+esc(url)+'" target="_blank" rel="noopener noreferrer">Open app '+icon('external')+'</a>':'');
+      card.querySelector('.card-foot').innerHTML='<button class="text-button" data-node="'+esc(n.id)+'">'+icon('checklist')+' Evidence</button>'+(url?'<a href="'+esc(url)+'" target="_blank" rel="noopener noreferrer">Open app '+icon('external')+'</a>':sourceLink(n.sourceUrl));
       if(grid.children[index]!==card)grid.insertBefore(card,grid.children[index]||null);
     }
     for(let i=preview.length;i<3;i++){
       const empty=document.createElement('article');empty.className='preview-card empty-card';
-      const missing=run.nodes.find(n=>!n.previewUrl||!n.eligible);
-      let reason='The search produced '+preview.length+' distinct eligible implementation'+(preview.length===1?'':'s')+' with a local preview.';
+      const missing=run.nodes.find(n=>!n.eligible&&n.reason);
+      let reason='The search produced '+preview.length+' distinct eligible implementation'+(preview.length===1?'':'s')+' to present.';
       if(run.status==='running')reason='Candidates are being built and checked.';
       else if(run.workflow==='standard'&&i>0)reason='The standard workflow presents a single implementation.';
       else if(missing?.reason)reason=short(missing.reason,160);
-      empty.innerHTML=icon('monitor')+'<strong>Preview unavailable</strong><span class="small">'+esc(reason)+'</span>';
+      empty.innerHTML=icon('monitor')+'<strong>No additional eligible output</strong><span class="small">'+esc(reason)+'</span><button class="text-button" data-evidence>Inspect run evidence '+icon('arrowRight')+'</button>';
       grid.append(empty);
     }
   }
@@ -218,12 +235,13 @@ function evidenceNode(id){
   const calls=(run.usage||[]).filter(call=>call.nodeId===n.id);
   const choice=[['Branch decision',n.decision],['Planned approach',n.plannedApproach],['Implemented approach',n.approach]].filter(([,value])=>value);
   const plan=choice.length?'<section class="dialog-section">'+choice.map(([label,value])=>'<h3>'+esc(label)+'</h3><p class="evidence-copy">'+esc(value)+'</p>').join('')+'</section>':'';
-  const observations=n.browserEvidence?'<section class="dialog-section"><h3>Browser observations</h3><p class="observations">'+esc(n.browserEvidence)+'</p></section>':'';
+  const observations=n.browserEvidence?'<section class="dialog-section"><h3>'+esc(n.runtime?.kind&&n.runtime.kind!=='web'?'Runtime observations':'Browser observations')+'</h3><p class="observations">'+esc(n.browserEvidence)+'</p></section>':'';
+  const runtime='<section class="dialog-section"><h3>'+esc(runtimeLabel(n))+'</h3>'+(n.runtime?.entry?'<p>Entry point <code>'+esc(n.runtime.entry)+'</code></p>':'')+(!url?'<p class="muted small">'+esc(previewReason(n))+'</p>':'')+(n.instructions?'<details class="below"><summary>Project run instructions</summary><p class="observations instructions">'+esc(n.instructions)+'</p></details>':'')+'</section>';
   const usage=calls.length?'<section class="dialog-section"><h3>Candidate model usage</h3>'+usageRows(calls)+'</section>':'';
   let judge='';
-  if(n.judgment||n.judge){const j=n.judgment||n.judge;judge='<section class="dialog-section"><h3>Independent judge</h3><p>'+esc(typeof j==='string'?j:j.reason||j.summary||j.detail||'See criterion-level evidence below.')+'</p></section>';}
+  if(n.judgment||n.judge){const j=n.judgment||n.judge;judge='<section class="dialog-section"><h3>'+(run.mode==='live'?'Independent judge':'Rehearsal assessment')+'</h3><p>'+esc(typeof j==='string'?j:j.reason||j.summary||j.detail||'See criterion-level evidence below.')+'</p></section>';}
   showDialog('Candidate '+String(n.id).toUpperCase()+' · Evidence',labelOf(n),
-    '<section class="dialog-section"><div class="detail-summary">'+statusChip(n.status)+'<strong>'+esc(n.direction)+'</strong></div><p class="below">'+esc(n.reason||'Evaluation is pending.')+'</p>'+'<p class="muted small below">Fitness '+esc(n.score??'unscored')+' · '+(included?'Selected final output':'Outside final selection')+' · '+(leading?'Leading preview':'Outside leading previews')+'</p><p class="muted small">Parent '+esc(parent?String(parent.id).toUpperCase()+' · '+labelOf(parent):'shared specification')+' · Generation '+esc(n.generation)+'</p></section>'+plan+judge+
+    '<section class="dialog-section"><div class="detail-summary">'+statusChip(n.status)+'<strong>'+esc(n.direction)+'</strong></div><p class="below">'+esc(n.reason||'Evaluation is pending.')+'</p>'+'<p class="muted small below">Fitness '+esc(n.score??'unscored')+' · '+(included?'Selected final output':'Outside final selection')+' · '+(leading?'Leading preview':'Outside leading previews')+'</p><p class="muted small">Parent '+esc(parent?String(parent.id).toUpperCase()+' · '+labelOf(parent):'shared specification')+' · Generation '+esc(n.generation)+'</p></section>'+runtime+plan+judge+
     '<section class="dialog-section"><h3>Criterion evidence</h3>'+checkRows(n.checks)+'</section>'+observations+usage+'<div class="modal-links">'+(url?'<a class="button secondary inline" href="'+esc(url)+'" target="_blank" rel="noopener noreferrer">Open implementation '+icon('external')+'</a>':'')+sourceLink(n.sourceUrl)+'<button class="text-button" data-evidence>All candidates '+icon('arrowRight')+'</button></div>');
 }
 function evidenceRun(){
@@ -231,12 +249,13 @@ function evidenceRun(){
   const output=new Set(run.outputIds||[]), selected=run.nodes.filter(n=>output.has(n.id));
   const time=new Date(run.createdAt);
   const canUseDate=Number.isFinite(time.getTime());
-  const note=run.mode==='rehearsal'?'Rehearsal fitness gives 100 to a candidate that passes all local data-model checks. Provider-backed trials use judge quality scores after the required gates. Compare scores within the same run mode.':'Every required criterion must pass before selection. The independent judge assigns a quality score to qualifying candidates. Compare those scores within this trial.';
+  const contract=run.verificationContract?'<section class="dialog-section"><details><summary>Independent verification contract</summary><p class="observations instructions">'+esc(run.verificationContract)+'</p></details></section>':'';
+  const note=run.mode==='rehearsal'?'Rehearsal fitness gives 100 to a candidate that passes all the bundled checks. Provider-backed trials use judge quality scores after the required gates. Compare scores within the same run mode.':'Every required criterion must pass before selection. The independent judge assigns a quality score to qualifying candidates. Compare those scores within this trial.';
   const extra=run.events?.length?'<section class="dialog-section"><h3>Run log</h3>'+run.events.map(item=>'<p class="muted small">'+esc(typeof item==='string'?item:item.message||item.detail||item.type)+'</p>').join('')+'</section>':'';
   showDialog('Evaluation record','Run evidence',
     '<section class="dialog-section"><div class="detail-summary">'+statusChip(run.status)+' <strong>'+esc(modeName(run))+'</strong></div><p class="below">'+esc(run.message)+'</p><p class="muted small below">'+esc(note)+'</p>'+(canUseDate?'<p class="muted small">Started '+esc(time.toLocaleString())+'</p>':'')+'</section>'+
     '<section class="dialog-section"><h3>Final outputs</h3><p>'+selected.length+' of '+esc(run.workflow==='standard'?1:run.config.outputs)+' requested outputs selected.</p><div class="results-list below">'+selected.map(n=>'<article class="result-row"><button class="text-button" data-node="'+esc(n.id)+'">'+esc(String(n.id).toUpperCase()+' · '+labelOf(n))+icon('arrowRight')+'</button><div class="result-links">'+openLink(n)+sourceLink(n.sourceUrl)+'</div></article>').join('')+'</div></section>'+
-    '<section class="dialog-section"><h3>All candidates</h3>'+run.nodes.map(n=>'<div class="evidence-item"><div class="detail-summary">'+statusChip(n.status)+'<button class="text-button" data-node="'+esc(n.id)+'">'+esc(String(n.id).toUpperCase()+' · '+labelOf(n))+'</button></div><p>'+esc(n.reason||n.direction)+'</p></div>').join('')+'</section>'+extra+
+    '<section class="dialog-section"><h3>All candidates</h3>'+run.nodes.map(n=>'<div class="evidence-item"><div class="detail-summary">'+statusChip(n.status)+'<button class="text-button" data-node="'+esc(n.id)+'">'+esc(String(n.id).toUpperCase()+' · '+labelOf(n))+'</button></div><p>'+esc(n.reason||n.direction)+'</p>'+(!output.has(n.id)&&n.sourceUrl?'<div class="result-links below">'+sourceLink(n.sourceUrl)+'</div>':'')+'</div>').join('')+'</section>'+contract+extra+
     '<section class="dialog-section"><h3>Run cost</h3><p>'+money(run.cost?.usd)+'</p><p class="muted small">'+esc(run.cost?.detail)+'</p>'+usageRows((run.usage||[]).filter(call=>call.nodeId==='root'))+'</section>');
 }
 $('showEvidence').onclick=evidenceRun;
@@ -247,14 +266,17 @@ function numberField(name,label,min,max,value,step='1'){
 function runForm(workflow='genetic',preferredMode='rehearsal'){
   const defaults=state.defaults,config=defaults,cap=state.capabilities;
   const mode=preferredMode==='live'?'live':'rehearsal';
-  const liveHint=cap.live?'Uses configured providers to generate and judge candidates. Provider charges may apply.':cap.reason||'A configured implementer and independent judge are required.';
+  const presets=defaults.presets||[];
+  const defaultPreset=defaults.defaultPreset||presets[0]?.id||'';
+  const options=presets.map(p=>'<option value="'+esc(p.id)+'">'+esc(p.label)+'</option>').join('');
+  const liveHint=cap.live?'Generate source projects from your specification. The genetic workflow explores implementation choices in one run. Provider charges may apply.':cap.reason||'A configured implementer and independent judge are required.';
   showDialog('New experiment','Configure run',
     '<form id="runForm" class="form-stack"><div class="form-grid"><label class="field">Workflow<select name="workflow"><option value="genetic">Genetic workflow</option><option value="standard">Standard implementation</option></select></label>'+
     '<label class="field">Run mode<select name="mode"><option value="rehearsal">Offline rehearsal</option><option value="live" '+(!cap.live?'disabled':'')+'>Provider-backed trial</option></select></label></div><p class="form-intro" id="modeHint"></p>'+
-    '<section id="interviewOutcome" class="form-stack"><label class="field">Who will use this service, and what outcome do they need?<textarea name="brief" required rows="3"></textarea></label></section>'+
-    '<section id="interviewBehavior" class="form-stack"><div class="shared-checks"><strong>Shared civic requirements</strong><ul>'+(defaults.criteria||[]).map(c=>'<li>'+esc(c)+'</li>').join('')+'</ul></div>'+
-    '<label class="field">What else should a resident or worker be able to do?<textarea name="behavior" rows="2" placeholder="Additional behavior for either role"></textarea></label>'+
-    '<label class="field">Which edge cases or constraints matter to you?<textarea name="criteria" rows="2" placeholder="Additional acceptance criteria"></textarea><small>Enter one observable requirement per line. Leave blank if the shared requirements cover the task.</small></label></section>'+
+    '<label class="field">Starting project<select name="preset" required><option value="" disabled>Choose a bundled example</option><option value="custom">Custom project</option>'+options+'</select><small id="presetHint"></small></label>'+
+    '<section id="interviewOutcome" class="form-stack"><label class="field">What software should this run build, and who will use it?<textarea name="brief" required maxlength="6000" rows="3" placeholder="Describe the desired outcome, intended users, and constraints."></textarea></label></section>'+
+    '<section id="interviewBehavior" class="form-stack"><label class="field">What observable behavior must the software support?<textarea name="behavior" rows="4" placeholder="Describe expected inputs, outputs, and actions. One acceptance criterion per line."></textarea></label>'+
+    '<label class="field">Which edge cases or constraints should it handle?<textarea name="criteria" rows="2" placeholder="Optional additional acceptance criteria"></textarea><small>Each branch is evaluated against the same criteria.</small></label></section>'+
     '<section id="interviewSummary" class="dialog-section"></section>'+
     '<div id="interviewTimer"></div>'+
     '<details id="configDetails"><summary>Search settings and resource limits</summary><div class="form-stack"><div class="form-grid three" id="branchSettings">'+numberField('branches','Branches per choice',1,4,config.branches??3)+numberField('depth','Expansion rounds',0,2,config.depth??1)+numberField('outputs','Final outputs',1,4,config.outputs??3)+'</div>'+
@@ -264,18 +286,34 @@ function runForm(workflow='genetic',preferredMode='rehearsal'){
   const form=$('runForm'), f=form.elements;
   f.workflow.value=workflow;
   f.mode.value=mode==='live'&&cap.live?'live':'rehearsal';
-  f.directions.value=(defaults.directions||config.directions||[]).join('\n');
-  f.brief.value=defaults.brief||'';f.criteria.value='';
-  let draft=null,locked=false,step=0;
-  const lines=v=>String(v||'').split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
-  const criteria=()=>[...(defaults.criteria||[]),...lines(f.behavior.value),...lines(f.criteria.value)];
+  f.directions.value=(defaults.directions||[]).join('\n');
+  let step=0, locked=false, draftKey=null;
+  const drafts=new Map();
+  const lines=value=>String(value||'').split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
+  const criteria=()=>[...lines(f.behavior.value),...lines(f.criteria.value)];
+  function loadProject(id){
+    if(draftKey&&!locked)drafts.set(draftKey,[f.brief.value,f.behavior.value,f.criteria.value]);
+    f.preset.value=id;
+    const preset=presets.find(p=>p.id===id);
+    draftKey=f.mode.value+'/'+id;
+    const fields=drafts.get(draftKey)||[preset?.brief||'',(preset?.criteria||[]).join('\n'),''];
+    [f.brief.value,f.behavior.value,f.criteria.value]=fields;
+    locked=false;step=0;
+  }
+  loadProject(f.mode.value==='live'?'custom':defaultPreset);
   const update=()=>{
     const live=f.mode.value==='live', standard=f.workflow.value==='standard', pair=state.comparison;
     const freeze=Boolean(live&&pair?.brief);
-    if(freeze&&!locked){draft=[f.brief.value,f.behavior.value,f.criteria.value];f.brief.value=pair.brief;f.behavior.value='';f.criteria.value=(pair.criteria||[]).filter(c=>!(defaults.criteria||[]).includes(c)).join('\n');step=2;}
-    if(!freeze&&locked&&draft){[f.brief.value,f.behavior.value,f.criteria.value]=draft;step=0;}
-    locked=freeze;f.brief.readOnly=freeze;f.criteria.readOnly=freeze;
+    if(freeze){
+      const frozenPreset=pair.preset||defaultPreset;
+      f.preset.value=frozenPreset;f.brief.value=pair.brief;f.behavior.value=(pair.criteria||[]).join('\n');f.criteria.value='';step=2;
+    }
+    locked=freeze;
+    f.brief.readOnly=freeze||!live;f.behavior.readOnly=freeze||!live;f.criteria.readOnly=freeze||!live;
     f.workflow.disabled=!freeze&&step>0;f.mode.disabled=!freeze&&step>0;
+    f.preset.disabled=freeze||step>0;
+    form.querySelector('option[value="custom"]').disabled=!live;
+    $('presetHint').textContent=freeze?'Both trials use the same project, brief, and criteria.':live?'Start from a blank specification or edit a bundled example.':'Offline rehearsals use the bundled example’s specification and acceptance checks.';
     $('interviewOutcome').hidden=step!==0;$('interviewBehavior').hidden=step!==1;$('interviewSummary').hidden=step!==2;
     $('dialogKicker').textContent=freeze?'Paired trial · frozen specification':['Behavioral interview · outcome','Behavioral interview · acceptance','Behavioral interview · confirmation'][step];
     $('dialogTitle').textContent=['Define the outcome','Describe the behavior','Review the specification'][step];
@@ -286,8 +324,9 @@ function runForm(workflow='genetic',preferredMode='rehearsal'){
     const existing=live&&pair?.arms?.[f.workflow.value]?.runId;
     const pending=state.run?.status==='running';
     const otherTimer=live&&pair?.active&&pair.active.workflow!==f.workflow.value;
-    $('launch').disabled=!!existing||pending||!!otherTimer;
-    $('modeHint').textContent=(live?liveHint:'Rehearse with bundled candidates and local checks. Additional criteria without a matching check remain unverified. Effort measurements are reserved for provider-backed trials.')+
+    const invalidProject=!f.preset.value||(!live&&!presets.some(p=>p.id===f.preset.value));
+    $('launch').disabled=!!existing||pending||!!otherTimer||invalidProject;
+    $('modeHint').textContent=(live?liveHint:'Explore bundled candidates and their local checks. Participant effort is recorded in provider-backed trials.')+
       (freeze?' The first workflow gathered the requirements. Confirm the same frozen specification for this second workflow.':'')+
       (existing?' This workflow already has a measured run. Reset the comparison to begin a new pair.':'')+
       (pending?' Wait for the current run to finish or stop it in the workspace.':'')+
@@ -299,13 +338,22 @@ function runForm(workflow='genetic',preferredMode='rehearsal'){
     if(timer)timer.disabled=!!otherTimer||!!existing;
     if(timer)timer.onclick=()=>mutate(async()=>{await effort({action:ours?'pause':'start',workflow:f.workflow.value,phase:'requirements'});update();});
   };
-  f.mode.onchange=update;f.workflow.onchange=update;
+  f.mode.onchange=()=>{
+    const id=f.mode.value==='live'?'custom':(presets.some(p=>p.id===f.preset.value)?f.preset.value:'');
+    loadProject(id);update();
+  };
+  f.preset.onchange=()=>{loadProject(f.preset.value);update();};
+  f.workflow.onchange=update;
   $('previousStep').onclick=()=>{step=Math.max(0,step-1);update();};
   update();
   form.onsubmit=event=>{
     event.preventDefault();
+    if(!f.preset.value || (f.mode.value==='rehearsal'&&!presets.some(p=>p.id===f.preset.value))){
+      report(new Error('Choose a bundled example for an offline rehearsal.'));return;
+    }
     if(step<2){
       if(!f.brief.value.trim()){report(new Error('Describe the desired outcome before continuing.'));return;}
+      if(step===1&&!criteria().length){report(new Error('Enter at least one observable acceptance criterion.'));return;}
       mutate(async()=>{
         if(f.mode.value==='live')await effort({action:'respond',workflow:f.workflow.value,phase:'requirements'});
         step++;update();dialog.scrollTop=0;announce($('dialogTitle').textContent);
@@ -313,7 +361,7 @@ function runForm(workflow='genetic',preferredMode='rehearsal'){
       return;
     }
     const values=Object.fromEntries(new FormData(form));
-    const payload={mode:f.mode.value,workflow:f.workflow.value,brief:f.brief.value.trim(),criteria:criteria(),directions:lines(values.directions)};
+    const payload={preset:f.preset.value,mode:f.mode.value,workflow:f.workflow.value,brief:f.brief.value.trim(),criteria:criteria(),directions:lines(values.directions)};
     for(const key of ['branches','depth','outputs','maxCandidates','timeoutSeconds','maxUsd'])payload[key]=Number(values[key]);
     if(!payload.brief||!payload.criteria.length||(!payload.directions.length&&payload.workflow==='genetic')){report(new Error('Enter a brief, acceptance criteria, and at least one genetic branch direction.'));return;}
     mutate(async()=>{
