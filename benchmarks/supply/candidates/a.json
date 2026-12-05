@@ -1,0 +1,16 @@
+{
+  "type": "project",
+  "name": "Procurement Shortage Planner",
+  "approach": "A date-aware calculation function handles inventory and inbound deliveries independently of the standard-input and standard-output CLI.",
+  "files": [
+    {
+      "path": "src/plan.py",
+      "content": "\"\"\"Calculate procurement shortages from a JSON request read on standard input.\"\"\"\n\nimport json\nimport sys\nfrom datetime import date, timedelta\n\n\ndef shortage_plan(request):\n    \"\"\"Return only parts that need orders, in latest-order-date and SKU order.\"\"\"\n    need_by = date.fromisoformat(request[\"needBy\"])\n    shortages = []\n\n    for part in request[\"parts\"]:\n        inbound_on_time = sum(\n            delivery[\"quantity\"]\n            for delivery in part[\"incoming\"]\n            if date.fromisoformat(delivery[\"arrival\"]) <= need_by\n        )\n        quantity = part[\"required\"] - part[\"onHand\"] - inbound_on_time\n        if quantity <= 0:\n            continue\n\n        order_by = need_by - timedelta(days=part[\"leadDays\"])\n        shortages.append(\n            {\"sku\": part[\"sku\"], \"quantity\": quantity, \"orderBy\": order_by.isoformat()}\n        )\n\n    return sorted(shortages, key=lambda row: (row[\"orderBy\"], row[\"sku\"]))\n\n\ndef main():\n    try:\n        request = json.load(sys.stdin)\n        plan = shortage_plan(request)\n    except (KeyError, OverflowError, TypeError, ValueError) as error:\n        print(f\"Invalid procurement request: {error}\", file=sys.stderr)\n        return 2\n\n    json.dump(plan, sys.stdout, ensure_ascii=True)\n    sys.stdout.write(\"\\n\")\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n"
+    }
+  ],
+  "runtime": {
+    "kind": "python",
+    "entry": "src/plan.py"
+  },
+  "instructions": "Run python3 src/plan.py < request.json. The CLI reads one JSON object from standard input and writes the shortage array to standard output. No third-party packages are needed."
+}

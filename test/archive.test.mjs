@@ -67,3 +67,40 @@ test('invalid artifacts cannot become source archives', () => {
   assert.throws(() => createCandidateArchive({ type: 'source' }), /Invalid/)
   assert.throws(() => createCandidateArchive({ type: 'rehearsal', design: {} }), /Field order/)
 })
+
+test('general source archive preserves Unicode, long paths and existing run instructions', () => {
+  const long = 'projects/' + 'x'.repeat(105) + '/café.rs'
+  const project = {
+    type: 'project', name: 'Compiler', approach: 'Rust implementation', runtime: { kind: 'source', entry: long },
+    instructions: 'Compile the included Rust project.',
+    files: [{ path: long, content: 'fn main() {}\n' }, { path: 'README.md', content: 'Project notes' },
+      { path: 'run.MD', content: 'Existing notes' }, { path: 'RUN-2.md/chapter', content: 'Existing directory' }]
+  }
+  const bytes = createCandidateArchive(project)
+  const listed = list(bytes)
+  // bsdtar on macOS presents filenames in decomposed Unicode.
+  assert.deepEqual(new Set(listed.map(path => path.normalize('NFC'))), new Set([...project.files.map(f => f.path), 'RUN-3.md']))
+  for (const f of project.files) assert.equal(entry(bytes, listed.find(path => path.normalize('NFC') === f.path)), f.content)
+  assert.match(entry(bytes, 'RUN-3.md'), /Compile the included Rust/)
+})
+
+test('projectStore export inserts a working local bridge alongside a nested web entry', async () => {
+  const project = {
+    type: 'project', name: 'Web counter', approach: 'Store the count locally',
+    runtime: { kind:'web', entry:'site/demo.html' }, instructions: 'Serve the project root.',
+    files: [{ path:'site/demo.html', content:'<!doctype html><script src="../src/count.js"></script>' },
+      { path:'src/count.js', content:'window.projectStore.get()' }, { path:'site/project-store.js', content:'// supplied file' }]
+  }
+  const bytes = createCandidateArchive(project)
+  assert.match(entry(bytes, 'site/demo.html'), /<!doctype html><script src="\.\/project-store-2\.js"><\/script>/)
+  assert.equal(entry(bytes, 'site/project-store.js'), '// supplied file')
+  const records = new Map()
+  const context = { window: {}, location: { pathname: '/site/demo.html' }, localStorage: { getItem: k => records.get(k) ?? null, setItem: (k,v) => records.set(k,v) } }
+  runInNewContext(entry(bytes, 'site/project-store-2.js'), context)
+  const store = context.window.projectStore
+  assert.equal(await store.get(), null)
+  assert.equal(await store.set({ clicks: 1 }), true)
+  assert.equal((await store.get()).clicks, 1)
+  assert.equal(await store.set('x'.repeat(70000)), false)
+  assert.equal((await store.get()).clicks, 1)
+})

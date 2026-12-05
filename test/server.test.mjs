@@ -103,3 +103,49 @@ test('archive cleanup cannot admit concurrent launches and shutdown waits for cl
   blocked = false; release(); await closing
   assert.equal(closed, true)
 })
+
+test('generic CLI trial retains downloadable nested files, survives restart, and freezes the paired project', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'gvc-generic-')); t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const store = createStore(dir)
+  const artifact = { type: 'project', name: 'Inventory totals', approach: 'A small command-line program', files: [
+    { path: 'src/main.js', content: "console.log('inventory totals')\n" },
+    { path: 'data/example.json', content: '{"items":[]}\n' }
+  ], runtime: { kind: 'node', entry: 'src/main.js' }, instructions: 'Run node src/main.js.' }
+  const execute = async (run, { store, changed }) => {
+    if (run.mode === 'rehearsal') { run.status = 'complete'; changed(run); return run }
+    store.saveArtifact(run.id, 'b1', artifact)
+    run.nodes.push({ id: 'b1', label: artifact.name, parentId: null, status: 'selected', eligible: true, score: 100, previewUrl: null, sourceUrl: `/api/runs/${run.id}/nodes/b1/source.tar`, reason: 'Checks passed.' })
+    run.outputIds = ['b1']; run.previewIds = []; run.status = 'complete'; changed(run); return run
+  }
+  let ensureCount = 0
+  const previews = () => ({ ensure: async () => { ensureCount++; throw new Error('CLI projects should not need preview servers') }, close: async () => {}, closeRun: async () => {} })
+  const options = { store, previews: previews(), origin, heartbeatMs: 0, execute, capabilities: () => ({ live: true }) }
+  let service = await createService(options)
+  const get = url => service.handle({ method: 'GET', url, headers })
+  const post = (url, body) => service.handle({ method: 'POST', url, headers: jsonHeaders, body })
+  const input = { mode: 'live', workflow: 'standard', preset: 'custom', brief: 'Make an inventory reporting command.', criteria: ['Report the inventory totals.'] }
+  const start = await post('/api/runs', input)
+  assert.equal(start.status, 201)
+  while ((await get('/api/state')).body.run.status === 'running') await new Promise(resolve => setImmediate(resolve))
+  const runId = start.body.run.id
+  const download = await get(`/api/runs/${runId}/nodes/b1/source.tar`)
+  assert.equal(download.status, 200)
+  assert.ok(download.body.includes(Buffer.from('src/main.js')))
+  assert.ok(download.body.includes(Buffer.from('data/example.json')))
+  assert.ok(download.body.includes(Buffer.from('inventory totals')))
+  assert.equal((await get('/api/state')).body.comparison.preset, 'custom')
+  await service.close()
+  service = await createService({ ...options, previews: previews() }); t.after(() => service.close())
+  const restored = (await get('/api/state')).body.run
+  assert.equal(restored.outputIds[0], 'b1')
+  assert.equal(restored.nodes[0].previewUrl, null)
+  assert.equal(restored.nodes[0].reason, 'Checks passed.')
+  assert.equal(ensureCount, 0)
+  const otherPreset = await post('/api/runs', { ...input, workflow: 'genetic', preset: 'text' })
+  assert.equal(otherPreset.status, 400)
+  assert.match(otherPreset.body.error, /project type/)
+  const different = await post('/api/runs', { ...input, workflow: 'genetic', brief: 'A different request' })
+  assert.equal(different.status, 400)
+  const reset = await post('/api/effort', { action: 'reset', workflow: 'standard' })
+  assert.equal(reset.status, 200); assert.equal(reset.body.comparison.preset, null)
+})

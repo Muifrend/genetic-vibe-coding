@@ -1,21 +1,20 @@
 import test, { afterEach, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { REQUIRED_CRITERIA } from '../lib/evaluate.mjs';
-import { estimateCallBudget, implementCandidate, judgeCandidate, planChoices, providerCapabilities } from '../lib/providers.mjs';
+import { estimateCallBudget, implementCandidate, judgeCandidate, planChoices, planVerification, providerCapabilities, publicVerificationContract } from '../lib/providers.mjs';
 
-const keyPattern = /^(OPENAI_API_KEY|OPEN_AI_API_KEY|SHISA_API_KEY|IMPLEMENTER_.*|JUDGE_.*)$/;
+const keyPattern = /^(OPENAI_API_KEY|OPEN_AI_API_KEY|SHISA_API_KEY|IMPLEMENTER_.*|JUDGE_.*|GVC_SHELL_IMAGE|GVC_TOOLCHAIN_DESCRIPTION)$/;
 const savedEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => keyPattern.test(name)));
 const realFetch = globalThis.fetch;
 const source = {
-  name: 'Town Desk',
-  approach: 'Keep the resident form on one page and group worker tasks by status.',
-  html: '<main><h1>Town Desk</h1><div id="status"></div></main>',
-  css: 'main { max-width: 40rem; }',
-  js: 'document.querySelector("#status").textContent = "Ready";',
+  name: 'Word Count',
+  approach: 'Stream input from standard input so pipelines can process large files.',
+  files: [{ path: 'count.py', content: 'import sys\nprint(sum(len(line.split()) for line in sys.stdin))\n' }],
+  runtime: { kind: 'python', entry: 'count.py' },
+  instructions: 'Run python3 count.py and provide text on standard input.',
 };
-const criterion = REQUIRED_CRITERIA[0];
-const args = { brief: 'Help a resident report a broken light.', criteria: [criterion], direction: 'Simplicity', generation: 0, workflow: 'genetic', index: 0 };
-const checks = [{ name: criterion, status: 'pass', detail: 'Browser confirmed a new submission.' }];
+const criterion = 'Running the command counts whitespace-separated words from standard input.';
+const args = { general: true, brief: 'Build a Python word count command.', criteria: [criterion], direction: 'Simplicity', generation: 0, workflow: 'genetic', index: 0 };
+const checks = [{ name: criterion, status: 'pass', detail: 'An independent Python harness confirmed the correct word count.' }];
 const goodVerdict = { criteria: checks, reason: 'The independent check passed.', stop: true, quality: 86 };
 const use = { prompt_tokens: 10, completion_tokens: 5, prompt_tokens_details: { cached_tokens: 2, cache_write_tokens: 1 } };
 
@@ -55,10 +54,11 @@ test('Shisa writes standalone source from parent state; custom price covers all 
     assert.equal(options.redirect, 'error');
     assert.equal(options.headers.Authorization, 'Bearer test-shisa-key');
     assert.equal(body.model, 'shisa-ai/shisa-v2.1-llama3.3-70b');
-    assert.equal(body.max_tokens, 8000);
+    assert.equal(body.max_tokens, 12000);
     assert.equal(body.response_format, undefined);
-    assert.equal(JSON.parse(body.messages[1].content).parentDesign.js, source.js);
-    assert.match(body.messages[0].content, /#staff-save/);
+    assert.deepEqual(JSON.parse(body.messages[1].content).parentDesign.files, source.files);
+    assert.match(body.messages[0].content, /Python command/);
+    assert.doesNotMatch(body.messages[0].content, /civic|municipal|#staff-save/i);
   });
   const input = { ...args, parentDesign: source, onUsage: record => usage.push(record) };
   const result = await implementCandidate(input);
@@ -81,7 +81,7 @@ test('Shisa without account rates has countable usage but unknown dollars', asyn
 test('bad generated source still records a completed, billable call', async () => {
   const usage = [];
   mockCompletion({ name: 'Missing JS' });
-  await assert.rejects(implementCandidate({ ...args, onUsage: r => usage.push(r) }), /must return/);
+  await assert.rejects(implementCandidate({ ...args, onUsage: r => usage.push(r) }), /must contain/);
   assert.equal(usage.length, 1);
   assert.ok(usage[0].usd > 0);
 });
@@ -193,4 +193,131 @@ test('invalid count makes no call; incomplete and duplicate returned plans are r
   await assert.rejects(planChoices(input), /repeated/);
   assert.equal(usage.length, 2);
   assert.ok(usage.every(r => r.role === 'orchestration' && r.usd > 0));
+});
+
+test('verification plan uses the independent judge before code, with separate cost and a public interface', async () => {
+  process.env.SHISA_API_KEY = 'test-shisa-key';
+  const criteria = [criterion, 'Display the count in the requested web view.', 'Include README.md.'];
+  const plan = {
+    contract: 'Command entry: python3 count.py, read UTF-8 stdin and print the count. The optional web view uses #input and #count.',
+    criteria: [
+      { name: criterion, steps: [{ kind: 'command', executable: 'python3', code: 'assert private_fixture == 93', stdin: 'private words' }] },
+      { name: criteria[1], steps: [{ kind: 'browser', actions: [{ op: 'fill', selector: '#input', value: 'private UI fixture' }, { op: 'expectText', selector: '#count', value: '93' }] }] },
+      { name: criteria[2], steps: [{ kind: 'file', path: 'README.md', contains: 'private fixture text' }] },
+    ],
+  };
+  const usage = [];
+  mockCompletion(plan, (url, options, body) => {
+    assert.equal(url, 'https://api.openai.com/v1/chat/completions');
+    assert.equal(options.headers.Authorization, 'Bearer test-openai-key');
+    assert.equal(body.model, 'gpt-6.1-terra');
+    assert.deepEqual(JSON.parse(body.messages[1].content), { brief: args.brief, criteria });
+    assert.doesNotMatch(body.messages[0].content, /civic|municipal|streetlight/i);
+  });
+  const input = { ...args, criteria, design: source, parentDesign: source, onUsage: r => usage.push(r) };
+  const result = await planVerification(input);
+  assert.deepEqual(result, plan);
+  const contract = publicVerificationContract(result);
+  assert.match(contract, /python3 count.py/);
+  assert.match(contract, /#count/);
+  assert.match(contract, /README.md/);
+  assert.doesNotMatch(contract, /93|private|assert /);
+  assert.equal(usage[0].role, 'verification');
+  assert.ok(estimateCallBudget('verification', input) > usage[0].usd);
+});
+
+test('invalid verification checks never become a passing plan', async () => {
+  mockCompletion({ criteria: [{ name: criterion, steps: [{ kind: 'file', path: '../outside' }] }] });
+  await assert.rejects(planVerification(args), /Invalid file step/);
+  mockCompletion({ criteria: [{ name: criterion, steps: [] }] });
+  assert.deepEqual((await planVerification(args)).criteria[0].steps, []);
+});
+
+test('general projects honor public interfaces and return complete portable sources in the chosen language', async () => {
+  const cases = [
+    { runtime: { kind: 'web', entry: 'index.html' }, files: [{ path: 'index.html', content: '<button id="add">Add item</button>' }] },
+    { runtime: { kind: 'node', entry: 'src/main.cjs' }, files: [{ path: 'src/main.cjs', content: 'process.stdout.write("OK");' }] },
+    { runtime: { kind: 'source', entry: 'Cargo.toml' }, files: [{ path: 'Cargo.toml', content: '[package]\nname = "task-list"\nversion = "0.1.0"' }, { path: 'src/main.rs', content: 'fn main() {}' }] },
+  ];
+  for (const entry of cases) {
+    const project = { ...source, ...entry };
+    mockCompletion(project, (_, options, body) => {
+      const context = JSON.parse(body.messages[1].content);
+      assert.equal(context.verificationContract, 'Public convention.');
+      assert.equal(context.privatePlan, undefined);
+      assert.doesNotMatch(body.messages[0].content, /civic|municipal|streetlight/i);
+    });
+    const actual = await implementCandidate({ ...args, privatePlan: 'secret', verificationContract: 'Public convention.' });
+    assert.deepEqual(actual, project);
+  }
+  mockCompletion({ ...source, files: [{ path: '../outside', content: 'invalid' }] });
+  await assert.rejects(implementCandidate(args), /path/i);
+});
+
+test('verification planner offers the offline shell toolchain only when the operator configures its image', async () => {
+  const privateImage = 'registry.invalid/internal/build-tools:2026.12';
+  const description = 'Rust stable, Cargo with vendored crates. ';
+  process.env.GVC_TOOLCHAIN_DESCRIPTION = description + 'x'.repeat(500) + 'truncated-sentinel';
+  process.env.SHISA_API_KEY = 'secret-test-implementation-token';
+  const shellPlan = {
+    criteria: [{ name: criterion, steps: [{ kind: 'command', executable: 'sh', code: 'test "$(cat /project/answer.txt)" = yes' }] }],
+  };
+  const unavailablePlan = { criteria: [{ name: criterion, steps: [] }] };
+  function mockPlan(enabled) {
+    mockCompletion(enabled ? shellPlan : unavailablePlan, (_, options, body) => {
+      const prompt = body.messages[0].content;
+      if (enabled) {
+        assert.match(prompt, /Additional command executable: sh/);
+        assert.match(prompt, /\/check\/test\.sh/);
+        assert.match(prompt, /\/project contains read-only/);
+        assert.match(prompt, /\/work for writable/);
+        assert.match(prompt, /Network access is disabled/);
+        assert.ok(prompt.includes(description));
+      } else {
+        assert.match(prompt, /Available command executables: node and python3/);
+        assert.doesNotMatch(prompt, /\/check\/test\.sh|Rust stable/);
+      }
+      const payload = JSON.stringify(body);
+      for (const hidden of [privateImage, 'test-openai-key', 'secret-test-implementation-token', 'truncated-sentinel', 'candidate-controlled-image']) {
+        assert.equal(payload.includes(hidden), false);
+      }
+    });
+  }
+  for (const image of ['', '--bad-ref', privateImage]) {
+    process.env.GVC_SHELL_IMAGE = image;
+    const enabled = image === privateImage;
+    mockPlan(enabled);
+    const result = await planVerification({ ...args, image: 'candidate-controlled-image' });
+    assert.deepEqual(result, enabled ? shellPlan : unavailablePlan);
+  }
+});
+
+test('direct CLI cases are visible to the judge while builders get only the invocation and output format', async () => {
+  const plan = { criteria: [{ name: criterion, steps: [{
+    kind: 'cli', executable: 'python3', path: 'count.py', stdin: 'private-test-case-7A',
+    expected: '{"private-result-8B":17}', format: 'json',
+  }] }] };
+  mockCompletion(plan, (_, options, body) => {
+    assert.match(body.messages[0].content, /preferred for deterministic stdin\/stdout/);
+    assert.match(body.messages[0].content, /serialized JSON text/);
+  });
+  const normalized = await planVerification(args);
+  assert.deepEqual(normalized, plan);
+  const verificationContract = publicVerificationContract(normalized);
+  assert.match(verificationContract, /python3 count.py/);
+  assert.match(verificationContract, /json stdout/);
+  assert.doesNotMatch(verificationContract, /private-test-case-7A|private-result-8B/);
+
+  mockCompletion(source, (_, options, body) => {
+    assert.doesNotMatch(JSON.stringify(body), /private-test-case-7A|private-result-8B/);
+    assert.equal(JSON.parse(body.messages[1].content).verificationContract, verificationContract);
+  });
+  await implementCandidate({ ...args, verificationPlan: normalized, verificationContract });
+
+  mockCompletion(goodVerdict, (_, options, body) => {
+    assert.deepEqual(JSON.parse(body.messages[1].content).verificationPlan, plan);
+    assert.match(body.messages[0].content, /vacuous/);
+    assert.match(body.messages[0].content, /zero exit status alone/);
+  });
+  await judgeCandidate({ ...args, checks, design: source, verificationPlan: normalized });
 });

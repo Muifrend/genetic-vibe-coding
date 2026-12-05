@@ -1,0 +1,8 @@
+[
+  {"name":"delivery cutoff","input":{"needBy":"2028-04-10","parts":[{"sku":"PDU-A","required":24,"onHand":4,"leadDays":7,"incoming":[{"quantity":6,"arrival":"2028-04-09"},{"quantity":5,"arrival":"2028-04-10"},{"quantity":15,"arrival":"2028-04-11"}]}]},"expected":[{"sku":"PDU-A","quantity":9,"orderBy":"2028-04-03"}]},
+  {"name":"leap day and year boundary","input":{"needBy":"2028-03-01","parts":[{"sku":"RACK","required":2,"onHand":1,"incoming":[],"leadDays":1},{"sku":"CORE","required":5,"onHand":0,"incoming":[],"leadDays":61}]},"expected":[{"sku":"CORE","quantity":5,"orderBy":"2027-12-31"},{"sku":"RACK","quantity":1,"orderBy":"2028-02-29"}]},
+  {"name":"priority before alphabetical tie break","input":{"needBy":"2027-01-03","parts":[{"sku":"B","required":1,"onHand":0,"incoming":[],"leadDays":0},{"sku":"Z","required":5,"onHand":3,"incoming":[],"leadDays":4},{"sku":"A","required":3,"onHand":1,"incoming":[],"leadDays":0}]},"expected":[{"sku":"Z","quantity":2,"orderBy":"2026-12-30"},{"sku":"A","quantity":2,"orderBy":"2027-01-03"},{"sku":"B","quantity":1,"orderBy":"2027-01-03"}]},
+  {"name":"exactly covered and overstocked","input":{"needBy":"2027-08-01","parts":[{"sku":"UPS","required":10,"onHand":4,"incoming":[{"quantity":6,"arrival":"2027-08-01"}],"leadDays":17},{"sku":"NIC","required":3,"onHand":12,"incoming":[],"leadDays":45}]},"expected":[]},
+  {"name":"empty build","input":{"needBy":"2027-01-01","parts":[]},"expected":[]},
+  {"name":"future arrival cannot cover a shortage","input":{"needBy":"2029-03-01","parts":[{"sku":"SW-X","required":300,"onHand":0,"incoming":[{"quantity":300,"arrival":"2029-03-02"}],"leadDays":1}]},"expected":[{"sku":"SW-X","quantity":300,"orderBy":"2029-02-28"}]}
+]

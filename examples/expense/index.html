@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Shared expense splitter</title><link rel="stylesheet" href="assets/style.css"><script src="assets/app.js" defer></script></head>
+<body data-view="ledger"><main>
+<header><p>Shared expense splitter</p><h1>Shared tab</h1></header>
+<form id="expense-form"><label>Expense name<input id="expense-name" required maxlength="100" placeholder="Lunch"></label>
+<label>Amount in USD<input id="expense-amount" required type="number" min="0.01" max="10000000" step="0.01" placeholder="12.50"></label>
+<button id="add-expense">Add expense</button></form>
+<section aria-label="Results"><label>Number of participants<input type="number" id="participants" min="1" max="1000" step="1" value="2" required></label>
+<div class="summary" aria-live="polite"><span>Total<strong id="total">$0.00</strong></span><span>Per person<strong id="share">$0.00</strong></span></div>
+<p id="allocation"></p></section>
+<h2>Expenses</h2><ul id="items"></ul><p id="feedback" role="status"></p>
+</main></body></html>
