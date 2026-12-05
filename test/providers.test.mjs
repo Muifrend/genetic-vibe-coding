@@ -1,6 +1,6 @@
 import test, { afterEach, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { estimateCallBudget, implementCandidate, judgeCandidate, planChoices, planVerification, providerCapabilities, publicVerificationContract } from '../lib/providers.mjs';
+import { estimateCallBudget, implementCandidate, judgeCandidate, planChoices, planVerification, providerCapabilities, publicVerificationContract, RetryableProviderError } from '../lib/providers.mjs';
 
 const keyPattern = /^(OPENAI_API_KEY|OPEN_AI_API_KEY|SHISA_API_KEY|IMPLEMENTER_.*|JUDGE_.*|GVC_SHELL_IMAGE|GVC_TOOLCHAIN_DESCRIPTION)$/;
 const savedEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => keyPattern.test(name)));
@@ -121,6 +121,45 @@ test('provider errors omit the body and report unknown billing once', async () =
   assert.equal(usage.length, 1);
   assert.equal(usage[0].usd, null);
   assert.equal(usage[0].outputTokens, null);
+});
+
+test('protocol errors carry targeted correction feedback, accounted for in the next prompt', async () => {
+  const usage = [];
+  const input = { ...args, onUsage: record => usage.push(record) };
+  for (const [content, expected] of [['{broken', /JSON/], [JSON.stringify({ files: [] }), /files/i]]) {
+    globalThis.fetch = async () => Response.json({ choices: [{ message: { content } }], usage: use });
+    const failure = await implementCandidate(input).then(() => assert.fail('Expected validation failure'), error => error);
+    assert.ok(failure instanceof RetryableProviderError);
+    assert.match(failure.correction, expected);
+    const corrected = { ...input, correction: failure.correction };
+    mockCompletion(source, (_, options, body) => {
+      assert.equal(JSON.parse(body.messages.at(-1).content).validationFailure, failure.correction);
+    });
+    assert.ok(estimateCallBudget('implementation', corrected) > estimateCallBudget('implementation', input));
+    assert.deepEqual(await implementCandidate(corrected), source);
+  }
+  assert.equal(usage.length, 4);
+  assert.ok(usage.every(record => record.usd > 0));
+});
+
+test('transient status, rate limits and cooldowns are distinguished from quota and permanent errors', async () => {
+  for (const [status, code, after, retry] of [
+    [503, 'server_error', '2', true], [429, 'rate_limit_exceeded', '2', true],
+    [429, 'insufficient_quota', '2', false], [429, 'unknown', '2', false],
+    [503, 'server_error', '3600', false], [400, 'invalid_request', '2', false],
+  ]) {
+    globalThis.fetch = async () => Response.json({ error: { code, message: 'private response' } }, {
+      status, headers: { 'Retry-After': after },
+    });
+    await assert.rejects(implementCandidate(args), error => {
+      assert.equal(error instanceof RetryableProviderError, retry);
+      if (retry) assert.equal(error.delayMs, 2000);
+      assert.doesNotMatch(error.message, /private response/);
+      return true;
+    });
+  }
+  globalThis.fetch = async () => Response.json({ choices: [{ message: { refusal: 'declined' }, finish_reason: 'stop' }] });
+  await assert.rejects(implementCandidate(args), error => !(error instanceof RetryableProviderError) && /declined/.test(error.message));
 });
 
 test('abort before dispatch makes no model call and records no usage', async () => {
@@ -320,4 +359,24 @@ test('direct CLI cases are visible to the judge while builders get only the invo
     assert.match(body.messages[0].content, /zero exit status alone/);
   });
   await judgeCandidate({ ...args, checks, design: source, verificationPlan: normalized });
+});
+
+test('a branching UI contract exposes alternative controls as choices while keeping fixture values private', () => {
+  const contract = publicVerificationContract({ criteria: [{ name: 'Save a report', steps: [{
+    kind: 'browser', alternatives: [
+      [{op:'fill',selector:'#sheet',value:'fixture-c12'}, {op:'click',selector:'#apply'}, {op:'expectText',selector:'#receipt',value:'saved-c12'}],
+      [{op:'click',selector:'#new'}, {op:'fill',selector:'#details',value:'fixture-c12'}, {op:'expectText',selector:'#confirmation',value:'saved-c12'}],
+    ],
+  }] }] });
+  assert.match(contract, /support one UI path: \(#sheet, #apply, #receipt\) OR \(#new, #details, #confirmation\)/);
+  assert.doesNotMatch(contract, /fixture-c12|saved-c12|Public UI selectors/);
+});
+
+test('a builder sees its specific branch direction and the alternative decisions assigned to siblings', async () => {
+  const siblingApproaches = [{direction:'Batch import',approach:'Edit multiple rows before committing a single batch.'}];
+  mockCompletion(source, (_url, _opts, body) => {
+    assert.deepEqual(JSON.parse(body.messages[1].content).siblingApproaches, siblingApproaches);
+    assert.equal(JSON.parse(body.messages[1].content).direction,'Step-by-step entry');
+  });
+  await implementCandidate({...args,direction:'Step-by-step entry',siblingApproaches});
 });

@@ -5,10 +5,13 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createStore } from '../lib/storage.mjs'
 import { createService } from '../server.mjs'
+import { createComparison } from '../lib/effort.mjs'
 
 const origin = 'http://127.0.0.1:4173'
 const headers = { host: '127.0.0.1:4173' }
 const jsonHeaders = { ...headers, origin, 'content-type': 'application/json' }
+const projectInput = { mode: 'live', workflow: 'genetic', trackEffort: false, preset: 'custom', brief: 'Build an inventory report.' }
+const finishRun = async (run, { changed }) => { run.status = 'complete'; changed(run) }
 const fakePool = () => ({ ensure: async (run,node) => `http://127.0.0.1:5555/${run}/${node}`, close: async () => {}, closeRun: async () => {} })
 async function setup(t, extra = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'gvc-server-')); t.after(() => rmSync(dir, { recursive: true, force: true }))
@@ -20,19 +23,14 @@ async function setup(t, extra = {}) {
   return { service, get, post, store }
 }
 
-test('rehearsal is ready and source is exportable, with strict local request boundaries', async t => {
-  const { service, get, post } = await setup(t, { capabilities: () => ({ live: false, reason: 'Test: provider disabled' }) })
-  const state = (await get('/api/state')).body
-  assert.equal(state.run.mode, 'rehearsal')
-  assert.equal(state.run.status, 'complete')
-  assert.equal(state.run.previewIds.length, 3)
-  assert.equal(state.run.nodes.length, 6)
-  assert.equal(state.run.nodes.filter(node => node.parentId).length, 3)
-  assert.equal(new Set(state.run.previewIds.map(id => state.run.nodes.find(node => node.id === id).family)).size, 3)
-  assert.equal(state.run.outputIds.length, 3)
-  const node = state.run.nodes[0]
-  const archive = await get(`/api/runs/${state.run.id}/nodes/${node.id}/source.tar`)
-  assert.equal(archive.status, 200); assert.equal(archive.headers['Content-Type'], 'application/x-tar'); assert.ok(Buffer.isBuffer(archive.body))
+test('fresh workspace is empty and accepts live builds only, with strict local request boundaries', async t => {
+  const { service, get, post } = await setup(t, { capabilities: () => ({ live: false, reason: 'Provider disabled for test.' }) })
+  assert.equal((await get('/api/state')).body.run, null)
+  assert.deepEqual((await get('/api/runs')).body.runs, [])
+  assert.equal((await post('/api/runs', { ...projectInput, mode: 'rehearsal' })).status, 400)
+  const disabled = await post('/api/runs', projectInput)
+  assert.equal(disabled.status, 400)
+  assert.match(disabled.body.error, /provider/i)
   assert.equal((await get('/.env')).status, 404)
   const alias = await service.handle({ method: 'GET', url: '/?test=1', headers: { host: 'localhost:4173' } })
   assert.equal(alias.status, 308); assert.equal(alias.headers.Location, `${origin}/?test=1`)
@@ -44,11 +42,10 @@ test('rehearsal is ready and source is exportable, with strict local request bou
 
 test('freezes paired trial inputs, prevents concurrent runs and records cost without pausing another timer', async t => {
   let finish
-  const execute = async (run, { changed }) => { if (run.mode === 'rehearsal') { run.status = 'complete'; changed(run); return run } await new Promise(r => { finish = r }); run.status = 'complete'; run.cost = { usd: .1, detail: 'test' }; changed(run); return run }
+  const execute = async (run, { changed }) => { await new Promise(r => { finish = r }); run.status = 'complete'; run.cost = { usd: .1, detail: 'test' }; changed(run); return run }
   let time = 1000
   const { get, post } = await setup(t, { execute, capabilities: () => ({ live: true }), now: () => time })
-  const defaults = (await get('/api/state')).body.defaults
-  const payload = { ...defaults, mode: 'live', workflow: 'standard' }
+  const payload = { ...projectInput, trackEffort: true, criteria: ['Report inventory totals.'], workflow: 'standard' }
   const started = await post('/api/runs', payload); assert.equal(started.status, 201)
   assert.equal((await post('/api/runs', { ...payload, workflow: 'genetic' })).status, 400)
   assert.equal((await post('/api/effort', { action: 'start', workflow: 'standard', phase: 'review' })).status, 400)
@@ -63,37 +60,43 @@ test('freezes paired trial inputs, prevents concurrent runs and records cost wit
   assert.equal(state.comparison.brief, payload.brief)
 })
 
-test('restart closes timers at checkpoint and recovers preview URLs', async t => {
+test('restart discards an old rehearsal as the current project and closes a timer at its checkpoint', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'gvc-restart-')); t.after(() => rmSync(dir, { recursive: true, force: true }))
   const store = createStore(dir)
-  let now = 1000
-  let service = await createService({ store, previews: fakePool(), origin, heartbeatMs: 0, now: () => now })
-  const first = (await service.handle({ method: 'GET', url: '/api/state', headers })).body.run
-  await service.handle({ method: 'POST', url: '/api/effort', headers: jsonHeaders, body: { action: 'start', workflow: 'standard', phase: 'requirements' } })
-  await service.close()
-  now = 8000
-  service = await createService({ store, previews: fakePool(), origin, heartbeatMs: 0, now: () => now }); t.after(() => service.close())
+  const id = 'old-demo'
+  store.saveRun({ id, mode: 'rehearsal', status: 'complete', nodes: [], outputIds: [], previewIds: [] })
+  const comparison = createComparison()
+  comparison.active = { workflow: 'standard', phase: 'requirements', startedAt: 1000 }
+  store.saveSession({ currentId: id, comparison, savedAt: 3000 })
+  const service = await createService({ store, previews: fakePool(), origin, heartbeatMs: 0, now: () => 8000 })
+  t.after(() => service.close())
   const state = (await service.handle({ method: 'GET', url: '/api/state', headers })).body
+  assert.equal(state.run, null)
   assert.equal(state.comparison.active, null)
-  assert.equal(state.comparison.arms.standard.phases.requirements.seconds, 0)
-  assert.equal(state.run.id, first.id)
-  assert.equal(state.run.previewIds.length, 3)
+  assert.equal(state.comparison.arms.standard.phases.requirements.seconds, 2)
+  const history = await service.handle({ method: 'GET', url: '/api/runs', headers })
+  assert.deepEqual(history.body.runs, [])
 })
-
 
 test('archive cleanup cannot admit concurrent launches and shutdown waits for cleanup', async t => {
   let release, blocked = false, entered
   const enteredCleanup = new Promise(resolve => { entered = resolve })
   const pool = { ...fakePool(), closeRun: async () => { if (blocked) { entered(); await new Promise(resolve => { release = resolve }) } } }
-  const { service, get, post } = await setup(t, { previews: pool })
-  const initial = (await get('/api/state')).body.run
-  let result = await post('/api/runs', { mode: 'rehearsal', workflow: 'genetic', depth: 0 })
-  assert.equal(result.status, 201)
-  while ((await get('/api/state')).body.run.status === 'running') await new Promise(resolve => setImmediate(resolve))
-  assert.equal((await get(`/api/runs/${initial.id}`)).status, 200)
+  const { service, get, post } = await setup(t, { previews: pool, execute: finishRun, capabilities: () => ({ live: true }) })
+  async function startProject(brief) {
+    const { status, body } = await post('/api/runs', { ...projectInput, brief })
+    assert.equal(status, 201)
+    await new Promise(resolve => setImmediate(resolve))
+    return body.run.id
+  }
+  const older = await startProject('First project')
+  const current = await startProject('Second project')
+  const history = await get('/api/runs')
+  assert.deepEqual(new Set(history.body.runs.map(run => run.id)), new Set([older, current]))
+  assert.equal((await get(`/api/runs/${older}`)).status, 200)
   blocked = true
-  const one = post('/api/runs', { mode: 'rehearsal', workflow: 'genetic', depth: 0 })
-  const two = post('/api/runs', { mode: 'rehearsal', workflow: 'genetic', depth: 0 })
+  const one = post('/api/runs', projectInput)
+  const two = post('/api/runs', projectInput)
   assert.deepEqual((await Promise.all([one, two])).map(x => x.status).sort(), [201, 400])
   await enteredCleanup
   let closed = false
@@ -112,7 +115,6 @@ test('generic CLI trial retains downloadable nested files, survives restart, and
     { path: 'data/example.json', content: '{"items":[]}\n' }
   ], runtime: { kind: 'node', entry: 'src/main.js' }, instructions: 'Run node src/main.js.' }
   const execute = async (run, { store, changed }) => {
-    if (run.mode === 'rehearsal') { run.status = 'complete'; changed(run); return run }
     store.saveArtifact(run.id, 'b1', artifact)
     run.nodes.push({ id: 'b1', label: artifact.name, parentId: null, status: 'selected', eligible: true, score: 100, previewUrl: null, sourceUrl: `/api/runs/${run.id}/nodes/b1/source.tar`, reason: 'Checks passed.' })
     run.outputIds = ['b1']; run.previewIds = []; run.status = 'complete'; changed(run); return run
@@ -143,7 +145,7 @@ test('generic CLI trial retains downloadable nested files, survives restart, and
   assert.equal(ensureCount, 0)
   const otherPreset = await post('/api/runs', { ...input, workflow: 'genetic', preset: 'text' })
   assert.equal(otherPreset.status, 400)
-  assert.match(otherPreset.body.error, /project type/)
+  assert.match(otherPreset.body.error, /project|preset/i)
   const different = await post('/api/runs', { ...input, workflow: 'genetic', brief: 'A different request' })
   assert.equal(different.status, 400)
   const reset = await post('/api/effort', { action: 'reset', workflow: 'standard' })

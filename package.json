@@ -9,6 +9,7 @@
   },
   "scripts": {
     "start": "node server.mjs",
+    "dev": "node --watch server.mjs",
     "test": "node --test",
     "test:browser": "node scripts/browser-smoke.mjs",
     "benchmark": "node scripts/benchmark.mjs"

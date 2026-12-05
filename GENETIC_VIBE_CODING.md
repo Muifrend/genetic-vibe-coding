@@ -10,7 +10,7 @@ Each alternative becomes a branch of the evolving implementation. Branches can e
 
 1. **Specify behavior.** The user describes the desired outcome, constraints, and any available acceptance criteria.
 2. **Identify choices.** An implementation model identifies consequential decisions where several reasonable approaches satisfy the specification.
-3. **Branch in parallel.** Each approach is implemented in an isolated branch or workspace, starting from the same parent state. By default, explore three alternatives at a choice point.
+3. **Branch in parallel.** Each approach is implemented in an isolated branch or workspace, starting from the same parent state. Start with three alternatives and expand each parent into two children by default.
 4. **Expand candidates.** Each branch can make further choices and create descendants, up to a configured exploration depth or budget.
 5. **Evaluate and select.** The orchestrator compares candidates against the original specification, constraints, and evidence from validation. It retains up to the best three candidates.
 6. **Continue or finish.** The survivors are explored further until the stopping condition is reached. The orchestrator then presents the selected implementation and the evidence behind the choice.
@@ -76,6 +76,8 @@ Branches can deliberately pursue different priorities while all remaining accoun
 - **Ambitious implementation:** Explore a more forward-looking or capable design where it serves the stated behavior.
 - **Simplicity:** Favor a smaller, direct implementation with fewer moving parts.
 
+The run checks Shisa’s catalog for three coding models with permissively licensed weights, picks a random starting position, and alternates the models among sibling branches. Each candidate keeps its assigned model through QA revisions. The lineage shows a model-specific symbol and text label alongside the separate genome and status indicators. Role-by-role provider receipts identify the model that actually responded.
+
 These are candidate directions rather than decisions imposed on the user. The orchestrator can choose and adapt them to the project, preserve meaningful differences during selection, and explain the tradeoffs in the final outputs. No branch direction excuses failing the shared behavioral criteria. The independent judge described above evaluates whether each implementation is ready to stop and explains its decision.
 
 ## Research-informed implementation proposals
@@ -83,7 +85,7 @@ These are candidate directions rather than decisions imposed on the user. The or
 The questions above about implementation are for the system to investigate and decide, rather than ask the end user. The following are starting proposals to validate experimentally, not established optimal settings.
 
 - **When to branch:** Branch on decisions with materially different plausible implementations and meaningful consequences for the stated behavior or long-term qualities. Keep routine decisions within a branch. Ask the user only when a missing behavioral requirement or constraint materially changes the desired outcome.
-- **Initial search budget:** Start with three parallel candidates, allow one further expansion round, retain up to three viable survivors, and impose configurable per-run cost and time limits. These are provisional defaults; measure solution quality, latency, and actual cost before tuning. Parallel exploration and selection are supported as a research direction by [CodeMonkeys](https://doi.org/10.48550/arXiv.2501.14723), but its results do not establish these particular defaults.
+- **Initial search budget:** Start with three parallel candidates and expand two children per parent for three levels per cycle. Retain the strongest three parents and repeat the cycle until enough distinct outputs qualify or an explicit resource limit or external blocker intervenes. These are provisional defaults; measure solution quality, latency, and actual cost before tuning. Parallel exploration and selection are supported as a research direction by [CodeMonkeys](https://doi.org/10.48550/arXiv.2501.14723), but its results do not establish these particular defaults.
 - **Evaluation:** Translate each behavioral criterion into a traceable check where possible. Run the same independent acceptance and regression tests for all candidates, then provide results and a consistent quality rubric to the separate OpenAI API judge. Have the judge report each criterion as satisfied, failed, or not verified, with evidence and a stop/continue reason. Passing tests and an LLM judgment are evidence, not proof of correctness. Research on [SWE-bench evaluation reliability](https://arxiv.org/abs/2609.08149) illustrates the risk of flawed tasks and evaluation leakage.
 - **Models and environments:** Benchmark a suitable open-weight coding model such as [Qwen3-Coder-Next](https://huggingface.co/Qwen/Qwen3-Coder-Next) against alternatives on representative tasks, comparing total inference and infrastructure cost as well as quality. Hardware requirements and deployment costs need measurement. A serving option is [vLLM](https://docs.vllm.ai/en/stable/serving/openai_compatible_server/). Use [Git worktrees](https://git-scm.com/docs/git-worktree) for separate candidate states and isolated execution environments with explicit [resource limits](https://docs.docker.com/engine/containers/resource_constraints/).
 - **Diversity:** Record each candidate's design direction and compare its architecture and tradeoffs as well as its diff. Among candidates passing required checks, favor strong solutions with meaningfully different tradeoffs. Multi-objective selection methods such as [NSGA-II](https://doi.org/10.1109/4235.996017) provide a useful reference, although their effectiveness for this project remains to be tested.
@@ -97,9 +99,9 @@ The questions above about implementation are for the system to investigate and d
 
 Provide a simple dashboard where the person can configure a run before implementation:
 
-- **Exploration depth:** How many rounds of branching the search may explore. Default: one further expansion round after the initial candidates.
+- **Levels per cycle.** The default is three. Selection happens at cycle boundaries, and the survivors seed the next cycle if the requested outputs are still missing.
 - **Final outputs:** How many distinct completed implementations to present. Default: three, subject to that many viable implementations being available.
-- **Branches:** How many alternative branches to explore at a choice point. Default: three, subject to the run's resource limits.
+- **Children per parent.** After the three initial candidates, each parent produces two children by default.
 - **Branch directions:** What qualities or approaches the branches should pursue. The initial editable options are long-term maintainability, long-term correctness, ambitious implementation, and simplicity. The orchestrator selects or adapts directions for the available branches; the person can change them.
 
 These are defaults, not fixed requirements. All branches must satisfy the same behavioral specification regardless of their direction. If fewer viable implementations are available than requested, the result should state how many were produced and why. The dashboard configuration resolves the earlier question about the number of final outputs: three by default, configurable by the person.

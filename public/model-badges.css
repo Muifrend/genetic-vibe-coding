@@ -1,0 +1,6 @@
+.model-badge { display: inline-flex; align-items: center; gap: 5px; border-radius: 3px; padding: 2px 6px; font: 600 10px/1.4 var(--mono, ui-monospace, monospace); background: var(--model-bg); color: var(--model-ink); overflow-wrap: anywhere; }
+.model-badge svg { flex: none; fill: currentColor; }
+.model-deepseek { --model-bg: #eee9fb; --model-ink: #5a3987; }
+.model-glm { --model-bg: #f9e9d4; --model-ink: #844414; }
+.model-qwen { --model-bg: #dceefa; --model-ink: #174c79; }
+.model-shisa, .model-other { --model-bg: #e9e9e7; --model-ink: #525450; }

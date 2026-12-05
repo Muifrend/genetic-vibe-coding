@@ -26,6 +26,68 @@ test('missing browser preview is unverified',async()=>{
   const criteria=['Split expenses'];const plan={criteria:[{name:criteria[0],steps:[{kind:'browser',actions:[{op:'expectText',selector:'#total',value:'10'}]}]}]};
   assert.equal((await verifyProject({artifact,criteria,plan})).checks[0].status,'unverified');
 });
+
+const sharedCriterion = 'Saving a note shows its saved status.';
+const savePath = selector => [
+  {op:'click',selector},
+  {op:'expectText',selector:selector+'-status',value:'Saved'},
+];
+const pathPlan = (alternatives, moreSteps=[]) => ({criteria:[{name:sharedCriterion, steps:[
+  {kind:'browser',alternatives}, ...moreSteps,
+]}]});
+
+test('alternative browser paths require distinct bounded sequences with matching end-state assertions', () => {
+  const a = savePath('#toolbar'), b = savePath('#wizard');
+  const validate = paths => validateVerificationPlan(pathPlan(paths),[sharedCriterion]);
+  assert.deepEqual(validate([a,b]).criteria[0].steps[0].alternatives,[a,b]);
+  const outcome = b[1];
+  for (const paths of [
+    [a], [a,b,a,b], [a,a], [a,[outcome]],
+    [a,[b[0],{...outcome,value:'Draft'}]], [a,[b[0],{...outcome,op:'expectValue'}]],
+    [a,[outcome,b[0]]], [a,[b[0],{...outcome,value:''}]],
+    [[{op:'expectCount',selector:'#one',count:0}],[{op:'expectCount',selector:'#two',count:0}]],
+    [a, [...Array(30).fill(b[0]),outcome]],
+    [[...Array(22).fill(a[0]),a[1]],[...Array(22).fill(b[0]),b[1]]],
+  ]) assert.throws(()=>validate(paths));
+  const ambiguous=pathPlan([a,b]);
+  ambiguous.criteria[0].steps[0].actions=a;
+  assert.throws(()=>validateVerificationPlan(ambiguous,[sharedCriterion]),/either/);
+});
+
+test('a second verified path qualifies the step and contributes only successful layout observations', async () => {
+  const paths = [savePath('#toolbar'),savePath('#wizard'),savePath('#menu')];
+  const attempts = [];
+  const result = await verifyProject({
+    artifact, criteria:[sharedCriterion], plan:pathPlan(paths), previewUrl:'http://localhost/preview',
+  }, {browserProbe:async (url,actions,signal) => {
+    attempts.push({actions,signal});
+    return actions[0].selector==='#wizard'
+      ? {status:'pass',detail:'Observed the saved status.',layoutSnapshots:[['initial'],['final'],['initial']]}
+      : {status:'fail',detail:'Entry point absent.',layoutSnapshots:[['discard']]};
+  }});
+  assert.equal(attempts.length,2);
+  assert.notEqual(attempts[0].signal,attempts[1].signal);
+  assert.deepEqual(attempts.map(a=>a.actions),paths.slice(0,2));
+  assert.equal(result.checks[0].status,'pass');
+  assert.match(result.evidence,/path 1 of 3 fail.*path 2 of 3 pass/i);
+  assert.deepEqual(result.layoutSnapshots,[['initial'],['final']]);
+});
+
+test('a successful alternative cannot excuse another required step and unavailable paths cannot establish a failure', async () => {
+  const paths = [savePath('#toolbar'),savePath('#wizard')];
+  for (const [statuses,expected] of [
+    [['fail','fail'],'fail'], [['fail','unverified'],'unverified'], [['unverified','fail'],'unverified'],
+    [['pass','fail'],'fail'],
+  ]) {
+    const results=[...statuses];
+    const required = statuses[0]==='pass' ? [{kind:'browser',actions:savePath('#other-requirement')}] : [];
+    const result=await verifyProject({
+      artifact,criteria:[sharedCriterion],plan:pathPlan(paths,required),previewUrl:'http://localhost/preview',
+    }, {browserProbe:async () => ({status:results.shift(),detail:'Test probe.'})});
+    assert.equal(result.checks[0].status,expected);
+    assert.equal(results.length,0);
+  }
+});
 test('isolated runner is never claimed to pass if its image is unavailable',async()=>{
   const previous=process.env.GVC_NODE_IMAGE;process.env.GVC_NODE_IMAGE='gvc-nonexistent-image:never';
   try {const criteria=['Counts words'];const plan={criteria:[{name:criteria[0],steps:[{kind:'command',executable:'node',code:'process.exit(0)'}]}]};const result=await verifyProject({artifact,criteria,plan});assert.equal(result.checks[0].status,'unverified',result.evidence);}
@@ -52,13 +114,26 @@ test('generic browser verifies an expense calculator through an isolated preview
   if(!chrome||!existsSync(chrome))return t.skip('Chromium unavailable');
   const { createPreviewPool }=await import('../lib/previews.mjs');
   const pool=createPreviewPool({dashboardOrigin:'http://127.0.0.1:9876'});
-  const artifact={type:'project',name:'Expense split',approach:'Simple arithmetic',instructions:'Enter amount and participants.',runtime:{kind:'web',entry:'index.html'},files:[{path:'index.html',content:`<!doctype html><html><body><input id="amount" type="number"><input id="people" type="number"><button id="split">Split</button><output id="share"></output><script>document.querySelector('#split').onclick=()=>{document.querySelector('#share').textContent=String(Number(document.querySelector('#amount').value)/Number(document.querySelector('#people').value))}</script></body></html>`}]};
+  const artifact={type:'project',name:'Expense split',approach:'Simple arithmetic',instructions:'Enter amount and participants.',runtime:{kind:'web',entry:'index.html'},files:[{path:'index.html',content:`<!doctype html><html><body><input id="amount" type="number"><input id="people" type="number"><button id="split">Split</button><button id="quick">Quick split</button><output id="share"></output><p id="initial"></p><script>
+    window.projectStore.get().then(data=>{document.querySelector('#initial').textContent=data?'Previous expense':'Fresh session'});
+    document.querySelector('#quick').onclick=async()=>{await window.projectStore.set({last:60});document.querySelector('#share').textContent='30'};
+    document.querySelector('#split').onclick=()=>{document.querySelector('#share').textContent=String(Number(document.querySelector('#amount').value)/Number(document.querySelector('#people').value))}</script></body></html>`}]};
   let previewUrl;
   try {previewUrl=await pool.ensure('generic-browser-test','candidate-1',artifact);} catch(error) {await pool.close();if(['EPERM','EACCES'].includes(error.code))return t.skip('Local loopback binding restricted');throw error;}
   try {
     const criteria=['Split a shared expense']; const plan={criteria:[{name:criteria[0],steps:[{kind:'browser',actions:[{op:'fill',selector:'#amount',value:'60'},{op:'fill',selector:'#people',value:'3'},{op:'click',selector:'#split'},{op:'expectText',selector:'#share',value:'20'}]}]}]};
     const result=await verifyProject({artifact,criteria,plan,previewUrl});
     assert.equal(result.checks[0].status,'pass',result.evidence);
+
+    const fullForm=plan.criteria[0].steps[0].actions;
+    const alternatives=[
+      [{op:'click',selector:'#quick'},fullForm.at(-1)],
+      [{op:'expectText',selector:'#initial',value:'Fresh session'},...fullForm],
+    ];
+    const alternate=await verifyProject({artifact,criteria,previewUrl,
+      plan:{criteria:[{name:criteria[0],steps:[{kind:'browser',alternatives}]}]}});
+    assert.equal(alternate.checks[0].status,'pass',alternate.evidence);
+    assert.match(alternate.evidence,/path 1 of 2 fail.*path 2 of 2 pass/i);
   } finally {await pool.close();}
 });
 

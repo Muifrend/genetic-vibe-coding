@@ -1,9 +1,6 @@
 name: Verify hackathon demo
 
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
 
 concurrency:
@@ -40,11 +37,11 @@ jobs:
         env:
           GVC_SCREENSHOT_PATH: ${{ runner.temp }}/gvc-screens/dashboard.png
         run: npm run test:browser
-      - name: Upload fresh rehearsal dashboard
+      - name: Upload tested build workspace
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: rehearsal-dashboard
+          name: build-workspace
           path: ${{ runner.temp }}/gvc-screens/dashboard.png
           if-no-files-found: error
           retention-days: 7

@@ -1,7 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { executeRun, newRun } from '../lib/search.mjs'
-import { REQUIRED_CRITERIA } from '../lib/evaluate.mjs'
+import { defaults, executeRun, newRun } from '../lib/search.mjs'
+import { RetryableProviderError } from '../lib/providers.mjs'
+import { selectCandidates } from '../lib/diversity.mjs'
+import { setImmediate as nextTurn } from 'node:timers/promises'
 
 function evidence(criteria, status = 'pass', detail = 'Independent browser observation.') {
   return criteria.map(name => ({ name, status, detail }))
@@ -74,10 +76,15 @@ function fixture(kind = 'web') {
           files: [{ path: 'meter.py', content: 'import sys\nprint(sum(int(s) for s in sys.stdin.read().strip().split(",") if s))\n' }]
         }
       }
+      const presentations = [
+        '<figure id="chart"><canvas aria-label="Monthly production" width="240" height="100"></canvas></figure>',
+        '<table id="chart"><thead><tr><th>Month</th><th>Energy</th></tr></thead><tbody><tr><td>Jan</td><td>48</td></tr></tbody></table>',
+        '<section id="chart"><ol><li>Jan <meter min="0" max="100" value="48"></meter></li></ol></section>',
+      ]
       return {
         name: 'Solar monitor ' + args.index, approach: 'Plot monthly readings.',
         runtime: { kind: 'web', entry: 'index.html' }, instructions: 'Open index.html in a browser.',
-        files: [{ path: 'index.html', content: '<main id="chart" data-variant="' + args.index + '"><p id="unit">kWh</p></main>' }]
+        files: [{ path: 'index.html', content: '<main data-variant="' + args.index + '">' + presentations[args.index % 3] + '<p id="unit">kWh</p></main>' }]
       }
     },
     async inspect(args) {
@@ -99,60 +106,103 @@ function fixture(kind = 'web') {
 }
 
 function createRun(overrides) {
-  const spec = overrides.mode === 'rehearsal' ? { preset: 'civic' } : { ...plot, preset: 'custom' }
-  return newRun({ mode: 'live', workflow: 'genetic', ...spec, ...overrides })
+  return newRun({ mode: 'live', workflow: 'genetic', ...plot, ...overrides })
 }
 
-test('civic sample rehearsal presents three distinct outputs with complete snapshots and zero model usage', async () => {
+test('new runs require a supplied brief and use only provider-backed generation', () => {
+  assert.equal(defaults.brief, undefined)
+  assert.equal(defaults.presets, undefined)
+  assert.throws(() => createRun({ mode: 'rehearsal' }), /provider-backed/)
+  assert.throws(() => createRun({ brief: undefined, preset: 'civic' }), /brief/)
+})
+
+test('three successful roots still fork three concurrent alternatives each from their exact parent sources', async () => {
   const { calls, store, dependencies } = fixture()
-  const run = createRun({ mode: 'rehearsal' })
+  const run = createRun({})
+  const build = dependencies.build
+  const active = [0, 0], peak = [0, 0]
+  dependencies.build = async args => {
+    active[args.generation]++
+    peak[args.generation] = Math.max(peak[args.generation], active[args.generation])
+    await nextTurn()
+    try { return await build(args) } finally { active[args.generation]-- }
+  }
   await executeRun(run, dependencies)
   assert.equal(run.status, 'complete')
-  assert.equal(run.outputIds.length, 3)
-  assert.equal(run.previewIds.length, 3)
   assert.equal(run.nodes.length, 12)
-  assert.deepEqual(run.usage, [])
-  assert.equal(run.cost.usd, 0)
-  for (const role of ['verification', 'build', 'judge', 'plan', 'inspect']) assert.equal(calls[role].length, 0)
-  const layouts = new Set()
-  for (const id of run.outputIds) {
-    const node = run.nodes.find(n => n.id === id)
-    const artifact = store.loadArtifact(run.id, id)
-    assert.equal(node.status, 'selected')
-    assert.ok(node.eligible && node.previewUrl && node.sourceUrl)
-    assert.equal(artifact.type, 'rehearsal')
-    layouts.add(artifact.design.layout)
+  const roots = run.nodes.filter(n => n.parentId === null)
+  assert.equal(roots.length, 3)
+  assert.equal(selectCandidates(roots, 3).length, 3)
+  assert.deepEqual(peak, [3, 9])
+  assert.equal(calls.plan.length, 4)
+  assert.equal(calls.judge.length, 12)
+  for (const parent of roots) {
+    const children = run.nodes.filter(node => node.parentId === parent.id)
+    assert.equal(children.length, 3)
+    assert.ok(parent.eligible)
+    for (const child of children) {
+      const request = calls.build.find(args => args.index === child.sequence)
+      assert.deepEqual(request.parentDesign, store.loadArtifact(run.id, parent.id))
+      assert.equal(request.siblingApproaches.length, 2)
+      assert.ok(request.siblingApproaches.every(sibling => sibling.approach !== child.plannedApproach))
+      assert.equal(child.generation, 1)
+    }
   }
-  assert.deepEqual([...layouts].sort(), ['compact', 'guided', 'queue'])
-  for (const node of run.nodes) assert.ok(store.loadArtifact(run.id, node.id))
+  assert.match(run.message, /12 of 12 planned candidates produced source/)
 })
 
-test('preview count stays three when the configured final-output count is one', async () => {
-  const run = createRun({ mode: 'rehearsal', outputs: 1, depth: 0 })
+test('a third generation shares a tight candidate cap across every available parent', async () => {
+  const run = createRun({ depth: 2, maxCandidates: 30 })
   await executeRun(run, fixture().dependencies)
-  assert.equal(run.outputIds.length, 1)
-  assert.equal(run.previewIds.length, 3)
-  assert.ok(run.previewIds.includes(run.outputIds[0]))
+  assert.deepEqual([0, 1, 2].map(i => run.nodes.filter(n => n.generation === i).length), [3, 9, 18])
+  for (const parent of run.nodes.filter(n => n.generation === 1)) {
+    assert.equal(run.nodes.filter(n => n.parentId === parent.id).length, 2)
+  }
+  assert.match(run.message, /30 of 39 planned candidates produced source/)
+  assert.match(run.message, /candidate limit reached/i)
 })
 
-test('candidate cap produces a partial result and explains the shortfall', async () => {
-  const run = createRun({ mode: 'rehearsal', outputs: 4, branches: 4, depth: 2, maxCandidates: 2 })
-  await executeRun(run, fixture().dependencies)
+test('a follow-up starts every root from the selected prior source and children from their own root', async () => {
+  const { calls, store, dependencies } = fixture()
+  const initialSource = {
+    type: 'project', name: 'Previous release', approach: 'A chart', instructions: 'Open the page',
+    runtime: {kind: 'web', entry: 'index.html'}, files: [{path: 'index.html', content: '<p>Previously shipped</p>'}],
+  }
+  const run = createRun({ branches: 2, depth: 1 })
+  await executeRun(run, { ...dependencies, initialSource })
+  assert.deepEqual(calls.plan[0].parentDesign, initialSource)
+  for (const node of run.nodes) {
+    const input = calls.build.find(args => args.index === node.sequence)
+    const expected = node.parentId ? store.loadArtifact(run.id, node.parentId) : initialSource
+    assert.deepEqual(input.parentDesign, expected)
+  }
+  assert.equal(initialSource.files[0].content, '<p>Previously shipped</p>')
+})
+
+test('a root without source drops only its descendants and reports the cause', async () => {
+  const { dependencies } = fixture()
+  const build = dependencies.build
+  dependencies.build = args => {
+    if (args.index === 0) throw new Error('Model returned no project files.')
+    return build(args)
+  }
+  const run = createRun({})
+  await executeRun(run, dependencies)
+  assert.deepEqual([0, 1].map(i => run.nodes.filter(n => n.generation === i).length), [3, 6])
+  assert.equal(run.nodes.filter(node => node.parentId === 'b1').length, 0)
+  assert.match(run.message, /8 of 12 planned candidates produced source/)
+  assert.match(run.message, /Model returned no project files/)
+})
+
+test('depth zero and the candidate cap limit the first live wave', async () => {
+  const { calls, dependencies } = fixture()
+  const run = createRun({ branches: 4, outputs: 4, depth: 0, maxCandidates: 2 })
+  await executeRun(run, dependencies)
+  assert.equal(calls.plan.length, 1)
+  assert.equal(calls.plan[0].count, 2)
   assert.equal(run.nodes.length, 2)
-  assert.equal(run.outputIds.length, 2)
-  assert.equal(run.previewIds.length, 2)
-  assert.match(run.message, /2 of 4/i)
-  assert.match(run.message, /too few|limit|budget|distinct/i)
-})
-
-test('a custom unverified rehearsal criterion blocks every output', async () => {
-  const extra = 'Residents receive an email confirmation.'
-  const run = createRun({ mode: 'rehearsal', depth: 0, criteria: [...REQUIRED_CRITERIA, extra] })
-  await executeRun(run, fixture().dependencies)
-  assert.deepEqual(run.outputIds, [])
-  assert.deepEqual(run.previewIds, [])
-  assert.ok(run.nodes.every(node => node.checks.some(c => c.name === extra && c.status === 'unverified')))
-  assert.match(run.message, /0 of 3/i)
+  assert.ok(run.nodes.every(node => node.parentId === null))
+  assert.match(run.message, /candidate limit reached/i)
 })
 
 test('a positive model judgment cannot override failed, missing or unverified custom criteria', async () => {
@@ -342,4 +392,60 @@ test('invalid independent verification plan aborts before planning or building c
   assert.equal(calls.plan.length, 0)
   assert.equal(calls.build.length, 0)
   assert.match(run.message, /criterion/i)
+})
+
+test('a malformed provider result is retried once in place and both attempts are metered', async () => {
+  const { dependencies } = fixture()
+  const goodBuild = dependencies.build
+  const buildInputs = []
+  dependencies.build = async args => {
+    buildInputs.push(args)
+    if (buildInputs.length === 1) {
+      args.onUsage({ role: 'implementation', usd: 0.002 })
+      throw new RetryableProviderError('Missing entry file.', { correction: 'Include the runtime entry file.' })
+    }
+    return goodBuild(args)
+  }
+  const run = createRun({ workflow: 'standard', depth: 0 })
+  await executeRun(run, dependencies)
+  assert.equal(buildInputs.length, 2)
+  assert.equal(buildInputs[1].correction, 'Include the runtime entry file.')
+  assert.deepEqual(run.outputIds, ['b1'])
+  assert.deepEqual(run.usage.map(call => call.role), ['verification', 'implementation', 'implementation', 'judge'])
+  assert.deepEqual(run.usage.filter(call => call.role === 'implementation').map(call => call.nodeId), ['b1', 'b1'])
+  assert.match(run.events[0].message, /Missing entry file/)
+})
+
+test('repeated invalid output, missing usage, and insufficient funds bound automatic retries', async () => {
+  for (const [maxUsd, cost, attempts] of [[0, 0.002, 2], [0.003, 0.002, 1], [1, null, 1]]) {
+    const { dependencies } = fixture()
+    let count = 0
+    dependencies.estimate = role => role === 'verification' ? 0.001 : 0.002
+    dependencies.build = async args => {
+      count++
+      args.onUsage({ role: 'implementation', usd: cost })
+      throw new RetryableProviderError('Invalid response.', { correction: 'Include files.' })
+    }
+    const run = createRun({ workflow: 'standard', depth: 0, maxUsd })
+    await executeRun(run, dependencies)
+    assert.equal(count, attempts)
+    assert.equal(run.usage.length, attempts + 1)
+    assert.deepEqual(run.outputIds, [])
+  }
+})
+
+test('stopping during retry backoff does not dispatch or bill another attempt', async () => {
+  const { dependencies } = fixture()
+  const controller = new AbortController()
+  dependencies.verification = async args => {
+    args.onUsage({ role: 'verification', usd: null })
+    throw new RetryableProviderError('Temporarily unavailable.', { delayMs: 30000 })
+  }
+  const run = createRun({ depth: 0 })
+  await executeRun(run, { ...dependencies, controller, changed: state => {
+    if (state.events?.length && !controller.signal.aborted) controller.abort(new Error('Operator stopped the retry.'))
+  } })
+  assert.equal(run.status, 'stopped')
+  assert.match(run.message, /Operator stopped the retry/)
+  assert.equal(run.usage.length, 1)
 })
