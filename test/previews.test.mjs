@@ -30,6 +30,67 @@ test('rehearsal modules accept the exact preview origin in direct and embedded l
 });
 test('generated content remains sandboxed with strict network policy',async()=>{const a=await request('/');assert.match(a.body,/id="candidate-frame"/);assert.match(a.body,/sandbox="allow-scripts"/);const b=await request('/inner');assert.match(b.body,/<h1>Hi<\/h1>/);assert.match(b.headers['Content-Security-Policy'],/connect-src 'none'/);assert.match(b.headers['Content-Security-Policy'],/frame-ancestors http:\/\/127\.0\.0\.1:4000 http:\/\/127\.0\.0\.1:1234;/);assert.match(b.headers['Content-Security-Policy'],/sandbox allow-scripts;/);assert.equal(b.headers['X-Candidate-Scope'],'r:n');assert.equal((await request('/app.js')).body,artifact.js)});
 
+const web = {
+  type: 'project', name: 'Inventory', approach: 'Capture stock changes', instructions: 'Open the web preview.',
+  runtime: { kind: 'web', entry: 'web/start.html' },
+  files: [
+    { path: 'web/start.html', content: '<!doctype html><link rel="stylesheet" href="site.css"><h1>Stock</h1><img src="../assets/icon.svg"><script type="module" src="./app.mjs"></script>' },
+    { path: 'web/site.css', content: 'h1 { color: teal; }' },
+    { path: 'web/app.mjs', content: "import '../assets/supply list.mjs'" },
+    { path: 'assets/supply list.mjs', content: 'export const levels = [1, 2];' },
+    { path: 'assets/icon.svg', content: '<svg xmlns="http://www.w3.org/2000/svg"></svg>' },
+  ],
+};
+const projectOptions = { dashboardOrigin: 'http://127.0.0.1:4000', runId: 'r', nodeId: 'n', host: '127.0.0.1:1234' };
+
+test('web projects use the sandboxed wrapper and serve only listed files at their relative paths', async () => {
+  const projectHandler = createPreviewHandler({ ...projectOptions, artifact: web });
+  const get = (path, origin) => request(path, { handler: projectHandler, origin });
+  const shell = await get('/');
+  assert.match(shell.body, /sandbox="allow-scripts" src="\/files\/web\/start\.html"/);
+  assert.doesNotMatch(shell.body, /<h1>Stock/);
+  const entry = await get('/files/web/start.html');
+  assert.match(entry.body, /^<!doctype html><script src="\/project-bridge\.js"><\/script>/);
+  assert.match(entry.body, /href="site.css"/);
+  assert.match(entry.body, /src="\.\.\/assets\/icon\.svg"/);
+  const policy = entry.headers['Content-Security-Policy'];
+  assert.match(policy, /sandbox allow-scripts;/);
+  assert.match(policy, /frame-ancestors http:\/\/127\.0\.0\.1:4000 http:\/\/127\.0\.0\.1:1234;/);
+  assert.match(policy, /script-src 'unsafe-inline' http:\/\/127\.0\.0\.1:1234\/files\//);
+  assert.match(policy, /connect-src http:\/\/127\.0\.0\.1:1234\/files\/;/);
+  assert.match((await get('/project-bridge.js')).body, /window\["projectStore"\]/);
+  const module = await get('/files/assets/supply%20list.mjs', 'null');
+  assert.equal(module.status, 200);
+  assert.equal(module.headers['Access-Control-Allow-Origin'], '*');
+  assert.match(module.headers['Content-Type'], /^text\/javascript/);
+  assert.equal((await get('/files/web/site.css')).headers['Content-Type'], 'text/css; charset=utf-8');
+  assert.equal((await get('/files/assets/icon.svg')).headers['Content-Type'], 'image/svg+xml');
+  assert.equal((await get('/files/assets/icon.svg', 'https://unrelated.example')).status, 403);
+  for (const path of ['/files/web/not-listed.js', '/files/../../../candidate/app.js', '/files/web%2Fapp.mjs', '/app.js']) {
+    assert.equal((await get(path)).status, 404);
+  }
+});
+
+test('invalid web entries and unsafe file paths are rejected before serving', () => {
+  const create = artifact => createPreviewHandler({ ...projectOptions, artifact });
+  assert.throws(() => create({ ...web, runtime: { kind: 'web', entry: 'web/app.mjs' } }), /does not match the runtime/);
+  assert.throws(() => create({ ...web, runtime: { kind: 'web', entry: 'missing.html' } }), /must name an included file/);
+  assert.throws(() => create({ ...web, files: [...web.files, { path: '../secret.txt', content: 'bad' }] }), /Invalid portable project path/);
+  assert.throws(() => create({ ...web, files: [...web.files, web.files[0]] }), /Conflicting project paths/);
+});
+
+test('non-web projects do not allocate a preview listener', async () => {
+  const pool = createPreviewPool(projectOptions);
+  try {
+    for (const [kind, entry] of [['node', 'app.mjs'], ['python', 'app.py'], ['source', 'README.md']]) {
+      const project = { ...web, files: [{ path: entry, content: '' }], runtime: { kind, entry } };
+      assert.equal(await pool.ensure('r', kind, project), null);
+    }
+  } finally {
+    await pool.close();
+  }
+});
+
 test('source bridge waits for persisted state and acknowledges writes', async () => {
   const previewOrigin = 'http://127.0.0.1:1234';
   const bridge = (await request('/bridge.js')).body;
