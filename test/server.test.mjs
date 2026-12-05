@@ -26,11 +26,16 @@ test('rehearsal is ready and source is exportable, with strict local request bou
   assert.equal(state.run.mode, 'rehearsal')
   assert.equal(state.run.status, 'complete')
   assert.equal(state.run.previewIds.length, 3)
-  assert.equal(state.run.nodes.length, 3)
+  assert.equal(state.run.nodes.length, 6)
+  assert.equal(state.run.nodes.filter(node => node.parentId).length, 3)
+  assert.equal(new Set(state.run.previewIds.map(id => state.run.nodes.find(node => node.id === id).family)).size, 3)
+  assert.equal(state.run.outputIds.length, 3)
   const node = state.run.nodes[0]
   const archive = await get(`/api/runs/${state.run.id}/nodes/${node.id}/source.tar`)
   assert.equal(archive.status, 200); assert.equal(archive.headers['Content-Type'], 'application/x-tar'); assert.ok(Buffer.isBuffer(archive.body))
   assert.equal((await get('/.env')).status, 404)
+  const alias = await service.handle({ method: 'GET', url: '/?test=1', headers: { host: 'localhost:4173' } })
+  assert.equal(alias.status, 308); assert.equal(alias.headers.Location, `${origin}/?test=1`)
   assert.equal((await service.handle({ method: 'GET', url: '/api/state', headers: { host: 'evil.test' } })).status, 403)
   assert.equal((await service.handle({ method: 'POST', url: '/api/stop', headers: { ...jsonHeaders, origin: 'https://evil.test' }, body: {} })).status, 403)
   assert.equal((await service.handle({ method: 'POST', url: '/api/stop', headers: { ...jsonHeaders, 'content-type': 'text/plain' }, body: {} })).status, 415)
@@ -73,4 +78,28 @@ test('restart closes timers at checkpoint and recovers preview URLs', async t =>
   assert.equal(state.comparison.arms.standard.phases.requirements.seconds, 0)
   assert.equal(state.run.id, first.id)
   assert.equal(state.run.previewIds.length, 3)
+})
+
+
+test('archive cleanup cannot admit concurrent launches and shutdown waits for cleanup', async t => {
+  let release, blocked = false, entered
+  const enteredCleanup = new Promise(resolve => { entered = resolve })
+  const pool = { ...fakePool(), closeRun: async () => { if (blocked) { entered(); await new Promise(resolve => { release = resolve }) } } }
+  const { service, get, post } = await setup(t, { previews: pool })
+  const initial = (await get('/api/state')).body.run
+  let result = await post('/api/runs', { mode: 'rehearsal', workflow: 'genetic', depth: 0 })
+  assert.equal(result.status, 201)
+  while ((await get('/api/state')).body.run.status === 'running') await new Promise(resolve => setImmediate(resolve))
+  assert.equal((await get(`/api/runs/${initial.id}`)).status, 200)
+  blocked = true
+  const one = post('/api/runs', { mode: 'rehearsal', workflow: 'genetic', depth: 0 })
+  const two = post('/api/runs', { mode: 'rehearsal', workflow: 'genetic', depth: 0 })
+  assert.deepEqual((await Promise.all([one, two])).map(x => x.status).sort(), [201, 400])
+  await enteredCleanup
+  let closed = false
+  const closing = service.close().then(() => { closed = true })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(closed, false)
+  blocked = false; release(); await closing
+  assert.equal(closed, true)
 })
