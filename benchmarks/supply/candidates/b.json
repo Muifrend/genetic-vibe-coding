@@ -1,0 +1,16 @@
+{
+  "type": "project",
+  "name": "Procurement Shortage Planner",
+  "approach": "Use calendar dates to include shipments due through the requested day and compute purchase deadlines. Emit one row per shortage, sorted by deadline and SKU for review.",
+  "files": [
+    {
+      "path": "src/plan.py",
+      "content": "\"\"\"Read a procurement request from stdin and emit the shortage plan to stdout.\"\"\"\n\nfrom datetime import date, timedelta\nimport json\nimport sys\n\n\ndef plan(request):\n    \"\"\"Return stock shortages in order of the latest safe purchase date.\"\"\"\n    need_by = date.fromisoformat(request[\"needBy\"])\n    shortages = []\n    for part in request[\"parts\"]:\n        arrivals = sum(\n            shipment[\"quantity\"]\n            for shipment in part[\"incoming\"]\n            if date.fromisoformat(shipment[\"arrival\"]) <= need_by\n        )\n        quantity = part[\"required\"] - part[\"onHand\"] - arrivals\n        if quantity > 0:\n            order_by = need_by - timedelta(days=part[\"leadDays\"])\n            shortages.append({\n                \"sku\": part[\"sku\"],\n                \"quantity\": quantity,\n                \"orderBy\": order_by.isoformat(),\n            })\n    return sorted(shortages, key=lambda shortage: (shortage[\"orderBy\"], shortage[\"sku\"]))\n\n\ndef main():\n    try:\n        result = plan(json.load(sys.stdin))\n    except (KeyError, OverflowError, TypeError, ValueError) as error:\n        print(f\"Invalid procurement request: {error}\", file=sys.stderr)\n        return 1\n    json.dump(result, sys.stdout, ensure_ascii=False, allow_nan=False)\n    print()\n    return 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n"
+    }
+  ],
+  "runtime": {
+    "kind": "python",
+    "entry": "src/plan.py"
+  },
+  "instructions": "Run python3 src/plan.py < request.json. The input is a JSON object containing needBy and parts. The output is a JSON array of shortages, with quantity to order and the latest orderBy date. No dependencies are required."
+}
