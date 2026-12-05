@@ -2,8 +2,13 @@ name: Verify hackathon demo
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
+
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -13,6 +18,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
+      GVC_SHELL_IMAGE: node:22-bookworm-slim
       CHROME_BIN: /usr/bin/google-chrome
       CHROME_PATH: /usr/bin/google-chrome
     steps:
@@ -22,8 +28,14 @@ jobs:
           node-version: '22'
       - name: Check Chrome availability
         run: '"$CHROME_BIN" --version'
+      - name: Prepare the isolated verification images
+        run: |
+          docker pull python:3.12-slim
+          docker pull node:22-bookworm-slim
       - name: Run offline tests
         run: npm test
+      - name: Verify the held-out Data Center Supply Chain benchmark
+        run: npm run benchmark
       - name: Exercise dashboard and candidate workflows in Chrome
         env:
           GVC_SCREENSHOT_PATH: ${{ runner.temp }}/gvc-screens/dashboard.png
